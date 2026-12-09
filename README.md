@@ -1,81 +1,276 @@
-# VyaparSetu AI
+# 🚀 VyaparSetu AI
+### Agentic AI-Powered Invoice Intelligence & Automated Reconciliation Platform
 
-Agentic AI-powered Invoice Intelligence and Reconciliation Platform for Indian SMEs.
+**VyaparSetu AI** is an intelligent invoice management and reconciliation platform designed to help businesses automate financial workflows, detect discrepancies, manage vendors, and make informed decisions through AI-powered investigation.
 
-## Current Status: Phase 2 Enhanced (Multi-Document Invoice Intelligence & Signed Reconciliation)
+It connects purchase orders, goods receipt notes, and invoices to simplify three-way matching and improve financial transparency.
 
-Implemented:
-- **Phase 1**: FastAPI + Pydantic v2 backend, **SQLAlchemy 2.0 Async** + **`asyncpg`** (Supabase Session Pooler port `5432` with TLS CA verification), Alembic migrations with RLS, synthetic demo seed, Dashboard & Read APIs, dark-theme React UI
-- **Phase 2 & Multi-Document Enhancement**:
-  - Secure upload (`PDF`, `PNG`, `JPG`, `JPEG`, max `10 MB`, magic-byte validation, SHA-256 file-level deduplication with `409 Conflict` & audit logging)
-  - **Parent-Child Batch Architecture**: `document_batches` (parent PDF/upload) → `invoices` (1..N independently detected financial documents: `TAX_INVOICE`, `CREDIT_NOTE`, `DEBIT_NOTE`, `UNKNOWN`)
-  - Page-by-page boundary detection & continuation-page grouping (prevents cross-page contamination while grouping multi-page documents)
-  - Digital PDF text extraction via **PyMuPDF** (`fitz`) and scanned PDF/image OCR via **Tesseract OCR** (`pytesseract` + `Pillow`)
-  - Signed financial reconciliation (`Taxable Subtotal + GST + Shipping + Exchange + Other Charges - Discounts = Reconciled Total`), keeping extracted Grand Total separate from Reconciled Total
-  - Privacy-aware masking (`mask_sensitive_text` for phone numbers, IMEI/serial numbers, PAN, and emails)
-  - Upgraded Invoices UI with Document Batch View, Individual Document View, Document Detail Panel, `Reprocess Batch`, `Reprocess Document`, `View Original PDF`, and `Confirm Human Review`
+---
 
-### Phase 2 API Endpoints
-- `POST /api/v1/invoices/upload` — Upload PDF/image, split multi-document PDFs into batch + child documents
-- `GET /api/v1/invoices` / `GET /api/v1/invoices/{invoice_id}` / `GET /api/v1/invoices/{invoice_id}/status`
-- `POST /api/v1/invoices/{invoice_id}/reprocess`
-- `GET /api/v1/document-batches` / `GET /api/v1/document-batches/{batch_id}/documents`
-- `GET /api/v1/document-batches/{batch_id}/file` / `POST /api/v1/document-batches/{batch_id}/reprocess`
-- `GET /api/v1/documents/{document_id}` / `POST /api/v1/documents/{document_id}/reprocess` / `POST /api/v1/documents/{document_id}/confirm`
+## 🌟 Key Features
 
-Not yet implemented (planned for Phases 3–4):
-- Phase 3: Superlinked SIE (`sie-sdk`) embedding generation & reranking + PostgreSQL candidate retrieval
-- Phase 4: Grounded Investigation Agent, vendor clarification email drafting, and HITL approval execution
+### 📊 1. Intelligent Dashboard
+- Centralized financial overview.
+- Invoice and outstanding amount tracking.
+- Vendor and reconciliation insights.
+- Flagged transactions and pending actions.
 
-## Security & Row Level Security (RLS)
+### 🧾 2. Invoice Management
+- Invoice processing and tracking.
+- Invoice-to-purchase-order matching.
+- Discrepancy identification.
+- Invoice status monitoring.
 
-- RLS is enabled on all six tables (`vendors`, `purchase_orders`, `invoices`, `investigation_reports`, `approval_requests`, `audit_logs`) with **no permissive public (`anon`/`authenticated`) policies**.
-- The FastAPI backend connects server-side using `DATABASE_URL` (the trusted backend database role with elevated privileges). Never expose `DATABASE_URL` or any Supabase `service_role` key to the frontend.
+### 🔄 3. Three-Way Reconciliation
+- Purchase Order (PO) verification.
+- Goods Receipt Note (GRN) verification.
+- Invoice validation.
+- Detection of missing records, vendor mismatches, and quantity or amount discrepancies.
 
-## Prerequisites
+### 🤖 4. AI-Powered Investigation
+- Automated investigation of financial discrepancies.
+- Evidence-based investigation reports.
+- Confidence-based findings.
+- Deterministic fallback when live LLM services are unavailable.
 
-- **Python** 3.11+
-- **Node.js** 18+ (npm)
-- **Supabase PostgreSQL** project (Session Pooler connection string on port `5432`)
+### 🏢 5. Vendor Intelligence
+- Vendor management.
+- Vendor risk evaluation.
+- Vendor performance insights.
 
-### Phase 2 OCR System Dependencies (Windows)
-Digital text-based PDFs work out of the box with PyMuPDF. For **scanned PDFs and images (PNG/JPG/JPEG)**, install:
-1. **Tesseract OCR**:
-   - Install from the UB Mannheim Tesseract Windows installer (`tesseract-ocr-w64-setup-*.exe`).
-   - Add `C:\Program Files\Tesseract-OCR` to your Windows `PATH`, **or** set `TESSERACT_CMD=C:\Program Files\Tesseract-OCR\tesseract.exe` in `.env`.
-2. **Poppler for Windows (Optional)**:
-   - PyMuPDF handles PDF page rasterization natively; if you also configure external tools requiring Poppler, add its `bin\` directory to `PATH` or set `POPPLER_PATH` in `.env`.
+### 👥 6. Workspace & Team Management
+- Multi-tenant workspace architecture.
+- User authentication and role-based access.
+- Workspace invitations.
+- Workspace-level data isolation.
 
-### Phase 2 Environment Variables (`.env`)
-- `MAX_UPLOAD_SIZE_MB=10` — Maximum allowed upload size in megabytes
-- `UPLOAD_DIR=uploads` — Local storage directory resolved under `backend/` (never inside `frontend/`)
-- `GST_ROUNDING_TOLERANCE=2.0` — Allowed INR rounding difference when checking tax & grand totals
-- `TESSERACT_CMD=` — Optional explicit path to `tesseract.exe`
-- `POPPLER_PATH=` — Optional explicit path to Poppler `bin/`
+### ✅ 7. Human-in-the-Loop Approvals
+- Approval request management.
+- Approve or reject workflows.
+- Role-based authorization.
 
-## Local Setup (PowerShell)
+### 📈 8. Financial Intelligence & Reports
+- Financial performance summaries.
+- Invoice and vendor reports.
+- Approval and audit reports.
+- CSV and PDF exports.
 
-1. Copy `.env.example` to `.env` and set `DATABASE_URL` (Supabase Session Pooler on port `5432`) and `DB_SSL_CA_FILE=backend/certs/prod-ca-2021.crt`:
-   ```powershell
-   Copy-Item .env.example .env
-   ```
-2. Backend setup & database migration:
-   ```powershell
-   cd backend
-   python -m venv .venv
-   .\.venv\Scripts\Activate.ps1
-   python -m pip install -r requirements.txt
-   python -m alembic upgrade head
-   python -m uvicorn app.main:app --reload --port 8000
-   ```
-3. Frontend setup (in a new terminal):
-   ```powershell
-   cd frontend
-   npm install
-   npm run dev
-   ```
+---
 
-### Testing Invoice Upload
-1. Open `http://localhost:5173/invoices`.
-2. Drag and drop a `.pdf`, `.png`, `.jpg`, or `.jpeg` invoice (under 10 MB).
-3. Inspect extracted fields, confidence score, validation warnings, duplicate alerts, and `needs_review` status in the invoice detail panel.
+## 🛠️ Tech Stack
+
+| Layer | Technologies |
+|---|---|
+| Frontend | React.js, Vite, Tailwind CSS |
+| Backend | Python, FastAPI |
+| Database | Supabase PostgreSQL |
+| Vector Search | pgvector |
+| ORM | SQLAlchemy |
+| Authentication | Supabase Auth, JWT |
+| Database Migrations | Alembic |
+| AI Integration | OpenAI API (optional) |
+| Testing | Pytest |
+| Version Control | Git & GitHub |
+
+---
+
+## 🏗️ Project Architecture
+
+```text
+VyaparSetuAI/
+│
+├── backend/
+│   ├── app/
+│   │   ├── api/
+│   │   │   └── v1/
+│   │   ├── core/
+│   │   ├── db/
+│   │   ├── seed/
+│   │   └── services/
+│   ├── alembic/
+│   ├── scripts/
+│   ├── tests/
+│   └── pyproject.toml
+│
+├── frontend/
+│   ├── src/
+│   │   ├── components/
+│   │   ├── context/
+│   │   ├── lib/
+│   │   └── pages/
+│   ├── package.json
+│   └── vite.config.js
+│
+├── docs/
+├── .env.example
+├── .env.staging.example
+└── .gitignore
+```
+
+---
+
+## ⚙️ Getting Started
+
+### Prerequisites
+
+Make sure you have installed:
+
+- Python 3.12+
+- Node.js and npm
+- Git
+- Supabase account and PostgreSQL database
+
+### 1. Clone the Repository
+
+```bash
+git clone https://github.com/sumit033825/VyaparSetuAI.git
+cd VyaparSetuAI
+```
+
+### 2. Backend Setup
+
+```powershell
+cd backend
+
+python -m venv .venv
+
+# Windows PowerShell
+.\.venv\Scripts\Activate.ps1
+
+pip install -e .
+```
+
+Configure the required environment variables using the root `.env.example` and the staging template `.env.staging.example`.
+
+Create your local `.env.staging` configuration with your own staging database and Supabase credentials.
+
+Never commit actual credentials or secret keys.
+
+Run the backend:
+
+```powershell
+$env:VYAPARSETU_ENV_FILE=".env.staging"
+
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+Backend API documentation:
+
+http://127.0.0.1:8000/docs
+
+### 3. Frontend Setup
+
+Open another terminal:
+
+```powershell
+cd frontend
+npm install
+```
+
+Create a local `.env.local` file with the frontend Supabase configuration:
+
+```env
+VITE_SUPABASE_URL=your_supabase_url
+VITE_SUPABASE_ANON_KEY=your_publishable_or_anon_key
+```
+
+Run the frontend:
+
+```bash
+npm run dev
+```
+
+Frontend:
+
+http://127.0.0.1:5173
+
+---
+
+## 🔐 Security
+
+Security and workspace isolation are important parts of VyaparSetu AI.
+
+- JWT-based authentication.
+- Role-based authorization.
+- Workspace-level data isolation.
+- PostgreSQL Row-Level Security (RLS).
+- Restricted database runtime role.
+- Environment-based configuration.
+- Secure handling of application credentials.
+
+**Important:** Never expose database passwords, Supabase service-role keys, JWT secrets, or LLM API keys in the frontend or GitHub repository.
+
+Database migrations should be reviewed and applied only to the intended environment.
+
+---
+
+## 🧪 Testing
+
+Backend test suite:
+
+```powershell
+cd backend
+python -m pytest -v
+```
+
+Frontend production build:
+
+```powershell
+cd frontend
+npm run build
+```
+
+The project has undergone backend testing, staging database integration checks, and authenticated browser-based module verification.
+
+---
+
+## 🔄 Core Workflow
+
+```text
+Purchase Order
+      ↓
+Goods Receipt Note
+      ↓
+Invoice Upload
+      ↓
+Three-Way Reconciliation
+      ↓
+Discrepancy Detection
+      ↓
+AI Investigation
+      ↓
+Human Approval
+      ↓
+Financial Intelligence & Reports
+```
+
+---
+
+## 🛣️ Future Scope
+
+- Live LLM-powered investigation and reasoning.
+- Automated email notifications and invitation delivery.
+- Advanced vendor risk prediction.
+- More intelligent document extraction and OCR.
+- Enhanced financial forecasting.
+- Production deployment and monitoring.
+- Additional accounting and ERP integrations.
+
+---
+
+## 🎯 Project Objective
+
+The objective of VyaparSetu AI is to reduce manual financial verification, improve invoice accuracy, identify discrepancies early, and provide businesses with a more transparent and intelligent financial operations workflow.
+
+---
+
+## 👨‍💻 Development
+
+**Project:** VyaparSetu AI  
+**Repository:** [GitHub – VyaparSetuAI](https://github.com/sumit033825/VyaparSetuAI)
+
+Built with ❤️ using React, FastAPI, PostgreSQL, and AI technologies.
+
+---
+
+⭐ If you find this project interesting, consider giving the repository a star!
