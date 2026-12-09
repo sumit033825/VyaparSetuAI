@@ -34,11 +34,15 @@ def _to_str(val: Decimal) -> str:
 async def get_effective_thresholds(
     session: AsyncSession,
     settings: Settings,
+    workspace_id: Optional[uuid.UUID] = None,
 ) -> Dict[str, Any]:
     """Load configurable thresholds from NotificationPreferenceORM or Settings defaults."""
-    pref = await session.scalar(
-        select(NotificationPreferenceORM).where(NotificationPreferenceORM.preference_key == "default")
+    stmt = select(NotificationPreferenceORM).where(
+        NotificationPreferenceORM.preference_key == "default"
     )
+    if workspace_id is not None:
+        stmt = stmt.where(NotificationPreferenceORM.workspace_id == workspace_id)
+    pref = await session.scalar(stmt)
     if pref is not None:
         return {
             "high_value_threshold_inr": _q2(Decimal(str(pref.high_value_threshold_inr))),
@@ -142,6 +146,7 @@ async def _load_financial_context(
     session: AsyncSession,
     vendor_id: Optional[str] = None,
     include_demo: bool = True,
+    workspace_id: Optional[uuid.UUID] = None,
 ) -> Tuple[
     List[InvoiceORM],
     Dict[str, VendorORM],
@@ -150,24 +155,34 @@ async def _load_financial_context(
     Dict[str, List[ApprovalRequestORM]],
 ]:
     inv_stmt = select(InvoiceORM)
+    if workspace_id is not None:
+        inv_stmt = inv_stmt.where(InvoiceORM.workspace_id == workspace_id)
     if vendor_id:
         inv_stmt = inv_stmt.where(InvoiceORM.vendor_id == vendor_id)
     if not include_demo:
         inv_stmt = inv_stmt.where(InvoiceORM.is_demo_data.is_(False))
     invoices = (await session.scalars(inv_stmt)).all()
 
-    vendors = (await session.scalars(select(VendorORM))).all()
+    vendor_stmt = select(VendorORM)
+    pay_stmt = select(PaymentRecordORM)
+    rec_stmt = select(ReconciliationORM).order_by(ReconciliationORM.created_at.desc())
+    app_stmt = select(ApprovalRequestORM)
+    if workspace_id is not None:
+        vendor_stmt = vendor_stmt.where(VendorORM.workspace_id == workspace_id)
+        pay_stmt = pay_stmt.where(PaymentRecordORM.workspace_id == workspace_id)
+        rec_stmt = rec_stmt.where(ReconciliationORM.workspace_id == workspace_id)
+        app_stmt = app_stmt.where(ApprovalRequestORM.workspace_id == workspace_id)
+
+    vendors = (await session.scalars(vendor_stmt)).all()
     vendor_map = {v.vendor_id: v for v in vendors}
 
-    payments = (await session.scalars(select(PaymentRecordORM))).all()
-    reconciliations = (
-        await session.scalars(select(ReconciliationORM).order_by(ReconciliationORM.created_at.desc()))
-    ).all()
+    payments = (await session.scalars(pay_stmt)).all()
+    reconciliations = (await session.scalars(rec_stmt)).all()
     rec_map: Dict[str, ReconciliationORM] = {}
     for r in reconciliations:
         rec_map.setdefault(r.invoice_id, r)
 
-    approvals = (await session.scalars(select(ApprovalRequestORM))).all()
+    approvals = (await session.scalars(app_stmt)).all()
     app_map: Dict[str, List[ApprovalRequestORM]] = defaultdict(list)
     for a in approvals:
         app_map[a.invoice_id].append(a)
@@ -272,11 +287,12 @@ async def get_financial_dashboard(
     as_of_date: Optional[date] = None,
     vendor_id: Optional[str] = None,
     include_demo: bool = True,
+    workspace_id: Optional[uuid.UUID] = None,
 ) -> Dict[str, Any]:
     ref_date = as_of_date or date.today()
-    thresholds = await get_effective_thresholds(session, settings)
+    thresholds = await get_effective_thresholds(session, settings, workspace_id=workspace_id)
     invoices, vendor_map, payments, rec_map, app_map = await _load_financial_context(
-        session, vendor_id=vendor_id, include_demo=include_demo
+        session, vendor_id=vendor_id, include_demo=include_demo, workspace_id=workspace_id
     )
     rows = _build_invoice_payable_rows(
         invoices, vendor_map, payments, rec_map, app_map, ref_date, thresholds["high_value_threshold_inr"]
@@ -422,11 +438,12 @@ async def get_payables_summary(
     vendor_id: Optional[str] = None,
     overdue_only: bool = False,
     payment_status: Optional[str] = None,
+    workspace_id: Optional[uuid.UUID] = None,
 ) -> Dict[str, Any]:
     ref_date = as_of_date or date.today()
-    thresholds = await get_effective_thresholds(session, settings)
+    thresholds = await get_effective_thresholds(session, settings, workspace_id=workspace_id)
     invoices, vendor_map, payments, rec_map, app_map = await _load_financial_context(
-        session, vendor_id=vendor_id
+        session, vendor_id=vendor_id, workspace_id=workspace_id
     )
     rows = _build_invoice_payable_rows(
         invoices, vendor_map, payments, rec_map, app_map, ref_date, thresholds["high_value_threshold_inr"]
@@ -456,11 +473,12 @@ async def get_invoice_ageing(
     settings: Settings,
     as_of_date: Optional[date] = None,
     vendor_id: Optional[str] = None,
+    workspace_id: Optional[uuid.UUID] = None,
 ) -> Dict[str, Any]:
     ref_date = as_of_date or date.today()
-    thresholds = await get_effective_thresholds(session, settings)
+    thresholds = await get_effective_thresholds(session, settings, workspace_id=workspace_id)
     invoices, vendor_map, payments, rec_map, app_map = await _load_financial_context(
-        session, vendor_id=vendor_id
+        session, vendor_id=vendor_id, workspace_id=workspace_id
     )
     rows = _build_invoice_payable_rows(
         invoices, vendor_map, payments, rec_map, app_map, ref_date, thresholds["high_value_threshold_inr"]
@@ -496,11 +514,12 @@ async def get_payment_planner(
     as_of_date: Optional[date] = None,
     horizon_days: int = 30,
     vendor_id: Optional[str] = None,
+    workspace_id: Optional[uuid.UUID] = None,
 ) -> Dict[str, Any]:
     ref_date = as_of_date or date.today()
-    thresholds = await get_effective_thresholds(session, settings)
+    thresholds = await get_effective_thresholds(session, settings, workspace_id=workspace_id)
     invoices, vendor_map, payments, rec_map, app_map = await _load_financial_context(
-        session, vendor_id=vendor_id
+        session, vendor_id=vendor_id, workspace_id=workspace_id
     )
     rows = _build_invoice_payable_rows(
         invoices, vendor_map, payments, rec_map, app_map, ref_date, thresholds["high_value_threshold_inr"]
@@ -569,10 +588,13 @@ async def get_cash_flow_insights(
     as_of_date: Optional[date] = None,
     weeks: int = 8,
     months: int = 3,
+    workspace_id: Optional[uuid.UUID] = None,
 ) -> Dict[str, Any]:
     ref_date = as_of_date or date.today()
-    thresholds = await get_effective_thresholds(session, settings)
-    invoices, vendor_map, payments, rec_map, app_map = await _load_financial_context(session)
+    thresholds = await get_effective_thresholds(session, settings, workspace_id=workspace_id)
+    invoices, vendor_map, payments, rec_map, app_map = await _load_financial_context(
+        session, workspace_id=workspace_id
+    )
     rows = _build_invoice_payable_rows(
         invoices, vendor_map, payments, rec_map, app_map, ref_date, thresholds["high_value_threshold_inr"]
     )
@@ -635,7 +657,10 @@ async def get_cash_flow_insights(
                 invoiced_by_po[inv.po_number] + Decimal(str(inv.total_amount or ZERO))
             )
 
-    open_pos = (await session.scalars(select(PurchaseOrderORM))).all()
+    po_stmt = select(PurchaseOrderORM)
+    if workspace_id is not None:
+        po_stmt = po_stmt.where(PurchaseOrderORM.workspace_id == workspace_id)
+    open_pos = (await session.scalars(po_stmt)).all()
     unbilled_po_liabilities = ZERO
     for po in open_pos:
         if po.status in ("approved", "partially_received", "open"):
@@ -699,9 +724,13 @@ async def record_payment_entry(
     payment_method: Optional[str] = None,
     related_payment_id: Optional[str] = None,
     notes: Optional[str] = None,
+    workspace_id: Optional[uuid.UUID] = None,
 ) -> Dict[str, Any]:
     """Record a verified payment, reversal, or adjustment entry without deleting history."""
-    inv = await session.scalar(select(InvoiceORM).where(InvoiceORM.invoice_id == invoice_id))
+    inv_stmt = select(InvoiceORM).where(InvoiceORM.invoice_id == invoice_id)
+    if workspace_id is not None:
+        inv_stmt = inv_stmt.where(InvoiceORM.workspace_id == workspace_id)
+    inv = await session.scalar(inv_stmt)
     if inv is None:
         raise LookupError(f"Invoice '{invoice_id}' not found.")
 
@@ -723,25 +752,25 @@ async def record_payment_entry(
             raise ValueError("Reversal entry amount_paid must be negative.")
         if not related_payment_id:
             raise ValueError("Reversal entry requires related_payment_id.")
-        orig = await session.scalar(
-            select(PaymentRecordORM).where(
-                PaymentRecordORM.payment_id == related_payment_id,
-                PaymentRecordORM.invoice_id == invoice_id,
-            )
+        orig_stmt = select(PaymentRecordORM).where(
+            PaymentRecordORM.payment_id == related_payment_id,
+            PaymentRecordORM.invoice_id == invoice_id,
         )
+        if workspace_id is not None:
+            orig_stmt = orig_stmt.where(PaymentRecordORM.workspace_id == workspace_id)
+        orig = await session.scalar(orig_stmt)
         if orig is None:
             raise LookupError(f"Related payment '{related_payment_id}' not found for invoice '{invoice_id}'.")
         if orig.entry_type != "payment" or orig.status != "recorded":
             raise ValueError("Reversal must reference a recorded payment entry.")
 
-    existing_payments = (
-        await session.scalars(
-            select(PaymentRecordORM).where(
-                PaymentRecordORM.invoice_id == invoice_id,
-                PaymentRecordORM.status == "recorded",
-            )
-        )
-    ).all()
+    pay_stmt = select(PaymentRecordORM).where(
+        PaymentRecordORM.invoice_id == invoice_id,
+        PaymentRecordORM.status == "recorded",
+    )
+    if workspace_id is not None:
+        pay_stmt = pay_stmt.where(PaymentRecordORM.workspace_id == workspace_id)
+    existing_payments = (await session.scalars(pay_stmt)).all()
 
     if entry_type == "reversal" and orig is not None:
         orig_amt = _q2(Decimal(str(orig.amount_paid)))
@@ -787,6 +816,7 @@ async def record_payment_entry(
     pay_id = f"PAY-{uuid.uuid4().hex[:10].upper()}"
     rec = PaymentRecordORM(
         payment_id=pay_id,
+        workspace_id=inv.workspace_id,
         invoice_id=inv.invoice_id,
         vendor_id=inv.vendor_id,
         entry_type=entry_type,
@@ -807,6 +837,7 @@ async def record_payment_entry(
 
     audit = AuditLogORM(
         audit_id=f"AUD-{uuid.uuid4().hex[:10].upper()}",
+        workspace_id=inv.workspace_id,
         actor=recorded_by.strip(),
         action=f"payment_{entry_type}_recorded",
         target_type="payment_record",
@@ -827,7 +858,6 @@ async def record_payment_entry(
     )
     session.add(audit)
     await session.commit()
-    await session.refresh(rec)
 
     remaining = _q2(max(ZERO, inv_total - new_net))
     return {

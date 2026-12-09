@@ -15,6 +15,9 @@ class VendorORM(DemoAuditMixin, Base):
     __tablename__ = "vendors"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
     vendor_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     gstin: Mapped[str] = mapped_column(String(15), unique=True, nullable=False, index=True)
@@ -41,6 +44,9 @@ class PurchaseOrderORM(DemoAuditMixin, Base):
     __tablename__ = "purchase_orders"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
     po_id: Mapped[Optional[str]] = mapped_column(String(64), unique=True, nullable=True, index=True)
     po_number: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
     vendor_id: Mapped[str] = mapped_column(
@@ -94,6 +100,9 @@ class PurchaseOrderItemORM(DemoAuditMixin, Base):
     __tablename__ = "purchase_order_items"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
     po_id: Mapped[str] = mapped_column(
         String(64), ForeignKey("purchase_orders.po_id", ondelete="CASCADE"), nullable=False, index=True
     )
@@ -121,6 +130,9 @@ class GoodsReceiptORM(DemoAuditMixin, Base):
     __tablename__ = "goods_receipts"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
     grn_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
     grn_number: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
     po_id: Mapped[str] = mapped_column(
@@ -144,6 +156,9 @@ class GoodsReceiptItemORM(DemoAuditMixin, Base):
     __tablename__ = "goods_receipt_items"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
     grn_id: Mapped[str] = mapped_column(
         String(64), ForeignKey("goods_receipts.grn_id", ondelete="CASCADE"), nullable=False, index=True
     )
@@ -164,6 +179,9 @@ class ReconciliationORM(DemoAuditMixin, Base):
     __tablename__ = "reconciliations"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
     reconciliation_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
     reconciliation_number: Mapped[str] = mapped_column(
         String(64), unique=True, nullable=False, index=True
@@ -204,6 +222,9 @@ class ReconciliationLineItemORM(DemoAuditMixin, Base):
     __tablename__ = "reconciliation_line_items"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
     reconciliation_id: Mapped[str] = mapped_column(
         String(64),
         ForeignKey("reconciliations.reconciliation_id", ondelete="CASCADE"),
@@ -230,6 +251,9 @@ class DocumentEmbeddingORM(DemoAuditMixin, Base):
     __tablename__ = "document_embeddings"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
     embedding_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
     source_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     source_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
@@ -247,6 +271,9 @@ class DocumentBatchORM(DemoAuditMixin, Base):
     __tablename__ = "document_batches"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
     batch_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
     source_filename: Mapped[str] = mapped_column(String(255), nullable=False)
     stored_filename: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
@@ -270,6 +297,9 @@ class InvoiceORM(DemoAuditMixin, Base):
     __tablename__ = "invoices"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
     invoice_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
     batch_id: Mapped[Optional[str]] = mapped_column(
         String(64),
@@ -350,6 +380,9 @@ class InvestigationReportORM(DemoAuditMixin, Base):
     __tablename__ = "investigation_reports"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
     investigation_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
     invoice_id: Mapped[str] = mapped_column(
         String(64), ForeignKey("invoices.invoice_id", ondelete="CASCADE"), nullable=False, index=True
@@ -382,6 +415,9 @@ class ApprovalRequestORM(DemoAuditMixin, Base):
     __tablename__ = "approval_requests"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
     approval_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
     invoice_id: Mapped[str] = mapped_column(
         String(64), ForeignKey("invoices.invoice_id", ondelete="CASCADE"), nullable=False, index=True
@@ -408,6 +444,9 @@ class AuditLogORM(DemoAuditMixin, Base):
     __tablename__ = "audit_logs"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     audit_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
     actor: Mapped[str] = mapped_column(String(128), nullable=False)
     action: Mapped[str] = mapped_column(String(128), nullable=False)
@@ -421,6 +460,9 @@ class PaymentRecordORM(DemoAuditMixin, Base):
     __tablename__ = "payment_records"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
     payment_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
     invoice_id: Mapped[str] = mapped_column(
         String(64), ForeignKey("invoices.invoice_id", ondelete="CASCADE"), nullable=False, index=True
@@ -447,6 +489,9 @@ class NotificationORM(DemoAuditMixin, Base):
     __tablename__ = "notifications"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
     notification_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
     dedup_key: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
     category: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
@@ -465,6 +510,9 @@ class NotificationPreferenceORM(DemoAuditMixin, Base):
     __tablename__ = "notification_preferences"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
     preference_key: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, default="default")
     due_soon_days: Mapped[int] = mapped_column(Integer, nullable=False, default=7)
     high_value_threshold_inr: Mapped[Decimal] = mapped_column(
@@ -475,3 +523,75 @@ class NotificationPreferenceORM(DemoAuditMixin, Base):
     )
     enabled_categories: Mapped[List[str]] = mapped_column(JSONB, nullable=False, default=list)
     updated_by: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+
+
+class UserProfileORM(Base):
+    __tablename__ = "user_profiles"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
+    full_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    email_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    last_login_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class WorkspaceORM(Base):
+    __tablename__ = "workspaces"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    workspace_code: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    slug: Mapped[str] = mapped_column(String(100), unique=True, nullable=False, index=True)
+    gstin: Mapped[Optional[str]] = mapped_column(String(15), nullable=True)
+    owner_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("user_profiles.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    is_demo_workspace: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    settings_json: Mapped[Dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class WorkspaceMemberORM(Base):
+    __tablename__ = "workspace_members"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("user_profiles.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    role: Mapped[str] = mapped_column(String(32), nullable=False, default="member")
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="active", index=True)
+    invited_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("user_profiles.id", ondelete="SET NULL"), nullable=True
+    )
+    joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class WorkspaceInvitationORM(Base):
+    __tablename__ = "workspace_invitations"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    invitation_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    email: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    role: Mapped[str] = mapped_column(String(32), nullable=False, default="member")
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending", index=True)
+    invited_by: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("user_profiles.id", ondelete="RESTRICT"), nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    accepted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

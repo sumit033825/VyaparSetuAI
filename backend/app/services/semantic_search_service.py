@@ -1,3 +1,4 @@
+import uuid
 from typing import Any, Dict, List, Optional
 
 from sqlalchemy import select
@@ -21,6 +22,7 @@ async def semantic_search(
     vendor_id: Optional[str] = None,
     limit: int = 10,
     rerank: bool = True,
+    workspace_id: Optional[uuid.UUID] = None,
 ) -> Dict[str, Any]:
     """
     1. Encode query via SIE.
@@ -47,6 +49,8 @@ async def semantic_search(
     stmt = select(DocumentEmbeddingORM, distance_expr).where(
         DocumentEmbeddingORM.embedding_model == settings.SIE_EMBEDDING_MODEL
     )
+    if workspace_id is not None:
+        stmt = stmt.where(DocumentEmbeddingORM.workspace_id == workspace_id)
     if source_types:
         stmt = stmt.where(DocumentEmbeddingORM.source_type.in_(source_types))
     if vendor_id:

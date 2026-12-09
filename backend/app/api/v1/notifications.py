@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import WorkspaceContext, get_current_workspace
 from app.core.config import get_settings
 from app.core.database import get_db_session
 from app.services.notification_service import (
@@ -52,6 +53,7 @@ async def list_notifications_endpoint(
     severity: Optional[Literal["critical", "warning", "info"]] = Query(default=None),
     category: Optional[str] = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     """Read-only notification listing (use POST /notifications/sync to evaluate new alerts)."""
@@ -65,36 +67,49 @@ async def list_notifications_endpoint(
         category=category,
         limit=limit,
         sync=False,
+        workspace_id=ctx.workspace_id,
     )
 
 
 @notifications_router.post("/sync")
-async def sync_notifications_endpoint(session: AsyncSession = Depends(get_db_session)):
+async def sync_notifications_endpoint(
+    ctx: WorkspaceContext = Depends(get_current_workspace),
+    session: AsyncSession = Depends(get_db_session),
+):
     """Evaluate source records and persist deduplicated notifications."""
     settings = get_settings()
-    return await sync_notifications(session=session, settings=settings)
+    return await sync_notifications(session=session, settings=settings, workspace_id=ctx.workspace_id)
 
 
 @notifications_router.get("/unread-count")
-async def get_unread_count_endpoint(session: AsyncSession = Depends(get_db_session)):
-    return await get_unread_count(session)
+async def get_unread_count_endpoint(
+    ctx: WorkspaceContext = Depends(get_current_workspace),
+    session: AsyncSession = Depends(get_db_session),
+):
+    return await get_unread_count(session, workspace_id=ctx.workspace_id)
 
 
 @notifications_router.post("/mark-all-read")
 async def mark_all_read_endpoint(
     payload: MarkAllReadRequest = MarkAllReadRequest(),
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
-    return await mark_all_notifications_read(session=session, actor=payload.actor)
+    return await mark_all_notifications_read(
+        session=session, actor=payload.actor, workspace_id=ctx.workspace_id
+    )
 
 
 @notifications_router.get("/{notification_id}")
 async def get_notification_detail_endpoint(
     notification_id: str,
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     try:
-        return await get_notification_detail(session=session, notification_id=notification_id)
+        return await get_notification_detail(
+            session=session, notification_id=notification_id, workspace_id=ctx.workspace_id
+        )
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
@@ -103,6 +118,7 @@ async def get_notification_detail_endpoint(
 async def mark_notification_read_endpoint(
     notification_id: str,
     payload: ReadToggleRequest = ReadToggleRequest(),
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     try:
@@ -111,6 +127,7 @@ async def mark_notification_read_endpoint(
             notification_id=notification_id,
             is_read=payload.is_read,
             actor=payload.actor,
+            workspace_id=ctx.workspace_id,
         )
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
@@ -120,6 +137,7 @@ async def mark_notification_read_endpoint(
 async def dismiss_notification_endpoint(
     notification_id: str,
     payload: DismissRequest = DismissRequest(),
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     try:
@@ -128,20 +146,27 @@ async def dismiss_notification_endpoint(
             notification_id=notification_id,
             actor=payload.actor,
             notes=payload.notes,
+            workspace_id=ctx.workspace_id,
         )
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
 
 @preferences_router.get("")
-async def get_preferences_endpoint(session: AsyncSession = Depends(get_db_session)):
+async def get_preferences_endpoint(
+    ctx: WorkspaceContext = Depends(get_current_workspace),
+    session: AsyncSession = Depends(get_db_session),
+):
     settings = get_settings()
-    return await get_notification_preferences(session=session, settings=settings)
+    return await get_notification_preferences(
+        session=session, settings=settings, workspace_id=ctx.workspace_id
+    )
 
 
 @preferences_router.put("")
 async def update_preferences_endpoint(
     payload: PreferenceUpdateRequest,
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     settings = get_settings()
@@ -154,6 +179,7 @@ async def update_preferences_endpoint(
             vendor_concentration_pct=payload.vendor_concentration_pct,
             enabled_categories=payload.enabled_categories,
             updated_by=payload.updated_by,
+            workspace_id=ctx.workspace_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

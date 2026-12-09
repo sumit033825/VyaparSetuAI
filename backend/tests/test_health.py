@@ -74,3 +74,42 @@ def test_missing_ssl_ca_file_raises_error():
     )
     with pytest.raises(FileNotFoundError):
         _build_connect_args(settings)
+
+
+@pytest.mark.asyncio
+async def test_ping_db_retries_transient_error_and_recovers():
+    from unittest.mock import MagicMock
+    from sqlalchemy.exc import OperationalError
+    from app.core.database import db_state, ping_db
+
+    attempts = {"n": 0}
+
+    class _Conn:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def execute(self, stmt):
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                raise OperationalError("SELECT 1", {}, Exception("transient pooler blip"))
+            return MagicMock()
+
+    fake_engine = MagicMock()
+    fake_engine.connect = MagicMock(side_effect=lambda: _Conn())
+
+    orig_engine = db_state.engine
+    orig_connected = db_state.connected
+    try:
+        db_state.engine = fake_engine
+        db_state.connected = False
+        ok, err = await ping_db()
+        assert ok is True
+        assert err is None
+        assert db_state.connected is True
+        assert attempts["n"] == 2
+    finally:
+        db_state.engine = orig_engine
+        db_state.connected = orig_connected

@@ -18,6 +18,8 @@ import {
   rejectReconciliation,
   runReconciliation,
 } from '../api/client'
+import { useWorkspace } from '../context/WorkspaceContext'
+import { NoWorkspaceState, PageHeader, useToast } from '../components/ui'
 
 const RECON_STATUS_STYLES = {
   MATCHED: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
@@ -46,6 +48,8 @@ function formatInr(value) {
 }
 
 export default function ReconciliationPage() {
+  const { activeWorkspaceId, loading: wsLoading } = useWorkspace()
+  const { toast } = useToast()
   const [items, setItems] = useState([])
   const [summary, setSummary] = useState({
     total_reconciliations: 0,
@@ -68,6 +72,14 @@ export default function ReconciliationPage() {
   const [actioning, setActioning] = useState(false)
 
   const loadData = async () => {
+    if (!activeWorkspaceId) {
+      setItems([])
+      setInvoices([])
+      setPos([])
+      setSelected(null)
+      setLoading(false)
+      return
+    }
     setLoading(true)
     setError(null)
     try {
@@ -89,8 +101,11 @@ export default function ReconciliationPage() {
   }
 
   useEffect(() => {
+    setSelected(null)
+    setRunInvoiceId('')
+    setRunPoId('')
     loadData()
-  }, [statusFilter, reviewFilter])
+  }, [activeWorkspaceId, statusFilter, reviewFilter])
 
   const openDetail = async (recId) => {
     try {
@@ -159,14 +174,21 @@ export default function ReconciliationPage() {
     }
   }
 
+  if (!wsLoading && !activeWorkspaceId) {
+    return (
+      <NoWorkspaceState
+        title="No Workspace Selected"
+        description="Create or select a workspace to run 3-way PO, GRN, and invoice reconciliation."
+      />
+    )
+  }
+
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-2xl font-semibold text-white">Intelligent 3-Way Reconciliation</h2>
-        <p className="text-sm text-slate-400">
-          Deterministic Purchase Order ↔ Goods Receipt ↔ Vendor Invoice matching with human approval gate
-        </p>
-      </div>
+      <PageHeader
+        title="Intelligent 3-Way Reconciliation"
+        description="Deterministic Purchase Order ↔ Goods Receipt ↔ Vendor Invoice matching with human approval gate."
+      />
 
       {/* KPIs */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">

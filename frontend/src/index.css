@@ -2,9 +2,54 @@
 @tailwind components;
 @tailwind utilities;
 
-body {
-  background: radial-gradient(circle at top right, rgba(79, 70, 229, 0.12), transparent 40%),
-    radial-gradient(circle at bottom left, rgba(16, 185, 129, 0.08), transparent 35%),
-    #070b14;
-  min-height: 100vh;
+:root {
+  --bg-canvas: #070b14;
+  --bg-surface: #0d1424;
+  --bg-elevated: #111a2e;
+  --bg-input: #0f172a;
+  --border-subtle: rgba(148, 163, 184, 0.14);
+  --border-strong: rgba(148, 163, 184, 0.24);
+  --text-primary: #f8fafc;
+  --text-secondary: #94a3b8;
+  --accent-indigo: #6366f1;
+  --accent-blue: #3b82f6;
+}
+
+@layer base {
+  html,
+  body {
+    background: radial-gradient(circle at top right, rgba(99, 102, 241, 0.14), transparent 42%),
+      radial-gradient(circle at bottom left, rgba(59, 130, 246, 0.08), transparent 38%),
+      var(--bg-canvas);
+    color: var(--text-primary);
+    min-height: 100vh;
+    overflow-x: hidden;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  input,
+  select,
+  textarea {
+    color-scheme: dark;
+  }
+}
+
+.vs-card {
+  @apply rounded-2xl border border-slate-800/90 bg-surface-900/90 backdrop-blur-sm shadow-lg shadow-black/20;
+}
+
+.vs-input {
+  @apply w-full rounded-xl border border-slate-700/80 bg-slate-900/90 px-3.5 py-2 text-sm text-slate-100 placeholder:text-slate-500 transition-colors focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 disabled:opacity-50;
+}
+
+.vs-btn-primary {
+  @apply inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-sm shadow-indigo-950/50 transition-all hover:bg-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/40 disabled:cursor-not-allowed disabled:opacity-50;
+}
+
+.vs-btn-secondary {
+  @apply inline-flex items-center justify-center gap-2 rounded-xl border border-slate-700/80 bg-slate-800/80 px-3.5 py-2 text-sm font-medium text-slate-200 transition-all hover:border-slate-600 hover:bg-slate-700/80 focus:outline-none focus:ring-2 focus:ring-slate-500/30 disabled:cursor-not-allowed disabled:opacity-50;
+}
+
+.vs-btn-danger {
+  @apply inline-flex items-center justify-center gap-2 rounded-xl border border-rose-500/30 bg-rose-500/15 px-3.5 py-2 text-sm font-medium text-rose-300 transition-all hover:bg-rose-500/25 disabled:cursor-not-allowed disabled:opacity-50;
 }

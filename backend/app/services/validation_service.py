@@ -2,6 +2,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import date
 from typing import List, Optional
+import uuid
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -84,6 +85,7 @@ async def validate_extracted_invoice(
     settings: Settings,
     ocr_success: bool = True,
     current_batch_id: Optional[str] = None,
+    workspace_id: Optional[uuid.UUID] = None,
 ) -> ValidationResult:
     """Validate GSTIN, dates, signed GST/grand totals, and document-level duplicates."""
     warnings = list(extracted.warnings)
@@ -145,6 +147,8 @@ async def validate_extracted_invoice(
             InvoiceORM.vendor_gstin == extracted.vendor_gstin.upper(),
             InvoiceORM.invoice_number == extracted.invoice_number,
         )
+        if workspace_id is not None:
+            stmt = stmt.where(InvoiceORM.workspace_id == workspace_id)
         if current_invoice_id:
             stmt = stmt.where(InvoiceORM.invoice_id != current_invoice_id)
         if current_batch_id:

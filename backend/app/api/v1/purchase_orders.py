@@ -9,6 +9,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import WorkspaceContext, get_current_workspace
 from app.core.config import get_settings
 from app.core.database import get_db_session
 from app.db.models import AuditLogORM, PurchaseOrderItemORM, PurchaseOrderORM, VendorORM
@@ -29,13 +30,18 @@ from app.services.upload_service import detect_magic_type, sanitize_filename
 router = APIRouter(tags=["purchase_orders"])
 
 
-async def _find_po(po_id_or_number: str, session: AsyncSession) -> PurchaseOrderORM:
+async def _find_po(
+    po_id_or_number: str,
+    session: AsyncSession,
+    workspace_id: uuid.UUID,
+) -> PurchaseOrderORM:
     row = await session.scalar(
         select(PurchaseOrderORM).where(
+            PurchaseOrderORM.workspace_id == workspace_id,
             or_(
                 PurchaseOrderORM.po_id == po_id_or_number,
                 PurchaseOrderORM.po_number == po_id_or_number,
-            )
+            ),
         )
     )
     if row is None:
@@ -48,6 +54,7 @@ async def _find_po(po_id_or_number: str, session: AsyncSession) -> PurchaseOrder
 
 def _write_po_audit(
     session: AsyncSession,
+    workspace_id: uuid.UUID,
     actor: str,
     action: str,
     po_id: str,
@@ -58,6 +65,7 @@ def _write_po_audit(
     session.add(
         AuditLogORM(
             audit_id=f"AUD-{uuid.uuid4().hex[:10].upper()}",
+            workspace_id=workspace_id,
             actor=actor,
             action=action,
             target_type="purchase_order",
@@ -73,12 +81,17 @@ def _write_po_audit(
 
 
 def _replace_po_items(
-    session: AsyncSession, po_id: str, computed_items: list, now: datetime
+    session: AsyncSession,
+    po_id: str,
+    workspace_id: uuid.UUID,
+    computed_items: list,
+    now: datetime,
 ) -> None:
     for item in computed_items:
         session.add(
             PurchaseOrderItemORM(
                 po_id=po_id,
+                workspace_id=workspace_id,
                 sku=item.get("sku"),
                 description=item["description"],
                 hsn_sac=item.get("hsn_sac"),
@@ -100,19 +113,37 @@ def _replace_po_items(
 
 
 @router.get("/purchase-orders/summary")
-async def get_purchase_orders_summary(session: AsyncSession = Depends(get_db_session)):
+async def get_purchase_orders_summary(
+    ctx: WorkspaceContext = Depends(get_current_workspace),
+    session: AsyncSession = Depends(get_db_session),
+):
     """Return PO counts by status and total PO value."""
-    total_pos = int(await session.scalar(select(func.count()).select_from(PurchaseOrderORM)) or 0)
+    total_pos = int(
+        await session.scalar(
+            select(func.count())
+            .select_from(PurchaseOrderORM)
+            .where(PurchaseOrderORM.workspace_id == ctx.workspace_id)
+        )
+        or 0
+    )
     total_value = float(
-        await session.scalar(select(func.coalesce(func.sum(PurchaseOrderORM.total_amount), 0)))
+        await session.scalar(
+            select(func.coalesce(func.sum(PurchaseOrderORM.total_amount), 0)).where(
+                PurchaseOrderORM.workspace_id == ctx.workspace_id
+            )
+        )
         or 0.0
     )
 
-    stmt = select(
-        PurchaseOrderORM.status,
-        func.count().label("count"),
-        func.coalesce(func.sum(PurchaseOrderORM.total_amount), 0).label("value"),
-    ).group_by(PurchaseOrderORM.status)
+    stmt = (
+        select(
+            PurchaseOrderORM.status,
+            func.count().label("count"),
+            func.coalesce(func.sum(PurchaseOrderORM.total_amount), 0).label("value"),
+        )
+        .where(PurchaseOrderORM.workspace_id == ctx.workspace_id)
+        .group_by(PurchaseOrderORM.status)
+    )
     result = await session.execute(stmt)
 
     by_status = {}
@@ -139,11 +170,15 @@ async def get_purchase_orders_summary(session: AsyncSession = Depends(get_db_ses
 @router.post("/purchase-orders", status_code=status.HTTP_201_CREATED)
 async def create_purchase_order(
     payload: POCreateRequest,
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     """Create a new DRAFT purchase order linked to an existing vendor."""
     existing_po = await session.scalar(
-        select(PurchaseOrderORM.po_number).where(PurchaseOrderORM.po_number == payload.po_number)
+        select(PurchaseOrderORM.po_number).where(
+            PurchaseOrderORM.workspace_id == ctx.workspace_id,
+            PurchaseOrderORM.po_number == payload.po_number,
+        )
     )
     if existing_po:
         raise HTTPException(
@@ -152,7 +187,10 @@ async def create_purchase_order(
         )
 
     vendor = await session.scalar(
-        select(VendorORM).where(VendorORM.vendor_id == payload.vendor_id)
+        select(VendorORM).where(
+            VendorORM.workspace_id == ctx.workspace_id,
+            VendorORM.vendor_id == payload.vendor_id,
+        )
     )
     if vendor is None:
         raise HTTPException(
@@ -172,6 +210,7 @@ async def create_purchase_order(
 
     po_orm = PurchaseOrderORM(
         po_id=po_id,
+        workspace_id=ctx.workspace_id,
         po_number=payload.po_number.strip(),
         vendor_id=vendor.vendor_id,
         vendor_name=vendor.name,
@@ -204,10 +243,11 @@ async def create_purchase_order(
     )
     session.add(po_orm)
     await session.flush()
-    _replace_po_items(session, po_id, totals.computed_items, now)
+    _replace_po_items(session, po_id, ctx.workspace_id, totals.computed_items, now)
     _write_po_audit(
         session,
-        actor="demo_user",
+        workspace_id=ctx.workspace_id,
+        actor=ctx.user.email,
         action="po_created",
         po_id=po_id,
         decision="DRAFT",
@@ -215,7 +255,6 @@ async def create_purchase_order(
     )
 
     await session.commit()
-    await session.refresh(po_orm)
     return PurchaseOrder.model_validate(po_orm, from_attributes=True).model_dump(mode="json")
 
 
@@ -226,9 +265,14 @@ async def list_purchase_orders(
     search: Optional[str] = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
-    stmt = select(PurchaseOrderORM).order_by(PurchaseOrderORM.created_at.desc())
+    stmt = (
+        select(PurchaseOrderORM)
+        .where(PurchaseOrderORM.workspace_id == ctx.workspace_id)
+        .order_by(PurchaseOrderORM.created_at.desc())
+    )
     if status_filter:
         stmt = stmt.where(PurchaseOrderORM.status == status_filter)
     if vendor_id:
@@ -253,14 +297,18 @@ async def list_purchase_orders(
 @router.get("/purchase-orders/{po_id}")
 async def get_purchase_order_detail(
     po_id: str,
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
-    row = await _find_po(po_id, session)
+    row = await _find_po(po_id, session, ctx.workspace_id)
     po_key = row.po_id or row.po_number
     item_rows = list(
         (
             await session.scalars(
-                select(PurchaseOrderItemORM).where(PurchaseOrderItemORM.po_id == po_key)
+                select(PurchaseOrderItemORM).where(
+                    PurchaseOrderItemORM.workspace_id == ctx.workspace_id,
+                    PurchaseOrderItemORM.po_id == po_key,
+                )
             )
         ).all()
     )
@@ -274,6 +322,7 @@ async def get_purchase_order_detail(
             tax = (qty * price * rate / Decimal("100")).quantize(Decimal("0.01"))
             new_item = PurchaseOrderItemORM(
                 po_id=po_key,
+                workspace_id=ctx.workspace_id,
                 sku=li.get("sku"),
                 description=li.get("description", "Item"),
                 hsn_sac=li.get("hsn_sac"),
@@ -294,8 +343,6 @@ async def get_purchase_order_detail(
             session.add(new_item)
             item_rows.append(new_item)
         await session.commit()
-        for it in item_rows:
-            await session.refresh(it)
 
     data = PurchaseOrder.model_validate(row, from_attributes=True).model_dump(mode="json")
     data["po_items"] = [
@@ -317,17 +364,23 @@ async def get_purchase_order_detail(
 async def update_draft_purchase_order(
     po_id: str,
     payload: POUpdateRequest,
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     """Edit a DRAFT purchase order. Non-draft or cancelled POs cannot be edited."""
-    row = await _find_po(po_id, session)
+    row = await _find_po(po_id, session, ctx.workspace_id)
     if row.status != POStatus.DRAFT.value:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Only DRAFT purchase orders can be edited (current status: '{row.status}').",
         )
 
-    vendor = await session.scalar(select(VendorORM).where(VendorORM.vendor_id == row.vendor_id))
+    vendor = await session.scalar(
+        select(VendorORM).where(
+            VendorORM.workspace_id == ctx.workspace_id,
+            VendorORM.vendor_id == row.vendor_id,
+        )
+    )
     vendor_state = vendor.state_code if vendor else row.vendor_gstin[:2]
 
     if payload.expected_delivery_date is not None:
@@ -362,25 +415,28 @@ async def update_draft_purchase_order(
         existing_items = (
             await session.scalars(
                 select(PurchaseOrderItemORM).where(
-                    PurchaseOrderItemORM.po_id == (row.po_id or row.po_number)
+                    PurchaseOrderItemORM.workspace_id == ctx.workspace_id,
+                    PurchaseOrderItemORM.po_id == (row.po_id or row.po_number),
                 )
             )
         ).all()
         for item_orm in existing_items:
             await session.delete(item_orm)
         await session.flush()
-        _replace_po_items(session, row.po_id or row.po_number, totals.computed_items, now)
+        _replace_po_items(
+            session, row.po_id or row.po_number, ctx.workspace_id, totals.computed_items, now
+        )
 
     row.updated_at = now
     _write_po_audit(
         session,
-        actor="demo_user",
+        workspace_id=ctx.workspace_id,
+        actor=ctx.user.email,
         action="po_updated",
         po_id=row.po_id or row.po_number,
         decision="DRAFT",
     )
     await session.commit()
-    await session.refresh(row)
     return PurchaseOrder.model_validate(row, from_attributes=True).model_dump(mode="json")
 
 
@@ -388,9 +444,10 @@ async def update_draft_purchase_order(
 async def submit_purchase_order(
     po_id: str,
     body: POActionRequest = POActionRequest(),
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
-    row = await _find_po(po_id, session)
+    row = await _find_po(po_id, session, ctx.workspace_id)
     validate_po_transition(row.status, POStatus.PENDING_APPROVAL)
 
     prev = row.status
@@ -401,6 +458,7 @@ async def submit_purchase_order(
     row.updated_at = datetime.now(timezone.utc)
     _write_po_audit(
         session,
+        workspace_id=ctx.workspace_id,
         actor=body.actor,
         action="po_submitted",
         po_id=row.po_id or row.po_number,
@@ -408,7 +466,6 @@ async def submit_purchase_order(
         details={"notes": body.notes},
     )
     await session.commit()
-    await session.refresh(row)
     return PurchaseOrder.model_validate(row, from_attributes=True).model_dump(mode="json")
 
 
@@ -416,10 +473,11 @@ async def submit_purchase_order(
 async def approve_purchase_order(
     po_id: str,
     body: POActionRequest = POActionRequest(),
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     """Approve a PENDING_APPROVAL PO (explicitly marked demo-mode until RBAC is added)."""
-    row = await _find_po(po_id, session)
+    row = await _find_po(po_id, session, ctx.workspace_id)
     validate_po_transition(row.status, POStatus.APPROVED)
 
     prev = row.status
@@ -435,6 +493,7 @@ async def approve_purchase_order(
     row.updated_at = datetime.now(timezone.utc)
     _write_po_audit(
         session,
+        workspace_id=ctx.workspace_id,
         actor=body.actor,
         action="po_approved",
         po_id=row.po_id or row.po_number,
@@ -442,7 +501,6 @@ async def approve_purchase_order(
         details={"auth_mode": "demo_mode_no_auth", "notes": body.notes},
     )
     await session.commit()
-    await session.refresh(row)
     res = PurchaseOrder.model_validate(row, from_attributes=True).model_dump(mode="json")
     res["auth_mode"] = "demo_mode_no_auth"
     return res
@@ -452,9 +510,10 @@ async def approve_purchase_order(
 async def cancel_purchase_order(
     po_id: str,
     body: POActionRequest = POActionRequest(),
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
-    row = await _find_po(po_id, session)
+    row = await _find_po(po_id, session, ctx.workspace_id)
     validate_po_transition(row.status, POStatus.CANCELLED)
 
     prev = row.status
@@ -465,6 +524,7 @@ async def cancel_purchase_order(
     row.updated_at = datetime.now(timezone.utc)
     _write_po_audit(
         session,
+        workspace_id=ctx.workspace_id,
         actor=body.actor,
         action="po_cancelled",
         po_id=row.po_id or row.po_number,
@@ -472,7 +532,6 @@ async def cancel_purchase_order(
         details={"notes": body.notes},
     )
     await session.commit()
-    await session.refresh(row)
     return PurchaseOrder.model_validate(row, from_attributes=True).model_dump(mode="json")
 
 
@@ -480,10 +539,11 @@ async def cancel_purchase_order(
 async def upload_po_attachment(
     po_id: str,
     file: UploadFile = File(...),
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     """Upload a supporting PDF document (max 10 MB) for an existing PO."""
-    row = await _find_po(po_id, session)
+    row = await _find_po(po_id, session, ctx.workspace_id)
     settings = get_settings()
     safe_name = sanitize_filename(file.filename)
     if Path(safe_name).suffix.lower() != ".pdf":
@@ -520,22 +580,23 @@ async def upload_po_attachment(
     row.updated_at = datetime.now(timezone.utc)
     _write_po_audit(
         session,
-        actor="demo_user",
+        workspace_id=ctx.workspace_id,
+        actor=ctx.user.email,
         action="po_attachment_uploaded",
         po_id=row.po_id or row.po_number,
         details={"filename": safe_name},
     )
     await session.commit()
-    await session.refresh(row)
     return PurchaseOrder.model_validate(row, from_attributes=True).model_dump(mode="json")
 
 
 @router.get("/purchase-orders/{po_id}/attachment")
 async def download_po_attachment(
     po_id: str,
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
-    row = await _find_po(po_id, session)
+    row = await _find_po(po_id, session, ctx.workspace_id)
     if not row.attachment_stored_filename:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No attachment uploaded.")
 

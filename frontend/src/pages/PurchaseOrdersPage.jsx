@@ -30,6 +30,8 @@ import {
   updatePurchaseOrder,
   uploadPOAttachment,
 } from '../api/client'
+import { useWorkspace } from '../context/WorkspaceContext'
+import { NoWorkspaceState, PageHeader, useToast } from '../components/ui'
 
 const PO_STATUS_STYLES = {
   DRAFT: 'bg-slate-600/20 text-slate-300 border-slate-600',
@@ -71,6 +73,8 @@ const EMPTY_LINE_ITEM = {
 }
 
 export default function PurchaseOrdersPage() {
+  const { activeWorkspaceId, loading: wsLoading } = useWorkspace()
+  const { toast } = useToast()
   const [summary, setSummary] = useState(null)
   const [pos, setPos] = useState([])
   const [vendors, setVendors] = useState([])
@@ -113,6 +117,16 @@ export default function PurchaseOrdersPage() {
   const attachmentInputRef = useRef(null)
 
   const loadData = async () => {
+    if (!activeWorkspaceId) {
+      setSummary(null)
+      setPos([])
+      setVendors([])
+      setSelectedPO(null)
+      setGrnHistory([])
+      setVendorHistory(null)
+      setLoading(false)
+      return
+    }
     setLoading(true)
     setError(null)
     try {
@@ -138,8 +152,11 @@ export default function PurchaseOrdersPage() {
   }
 
   useEffect(() => {
+    setSelectedPO(null)
+    setGrnHistory([])
+    setVendorHistory(null)
     loadData()
-  }, [statusFilter])
+  }, [activeWorkspaceId, statusFilter])
 
   const selectedVendor = useMemo(
     () => vendors.find((v) => v.vendor_id === form.vendor_id),
@@ -401,23 +418,31 @@ export default function PurchaseOrdersPage() {
     }
   }
 
+  if (!wsLoading && !activeWorkspaceId) {
+    return (
+      <NoWorkspaceState
+        title="No Workspace Selected"
+        description="Create or select a workspace to manage purchase orders, goods receipts, and vendor attachments."
+      />
+    )
+  }
+
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-semibold text-white">Purchase Order Management</h2>
-          <p className="text-sm text-slate-400">
-            Create, approve (demo mode), track, and attach supporting PDFs for Phase 3 reconciliation
-          </p>
-        </div>
-        <button
-          onClick={openCreateModal}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white transition"
-        >
-          <Plus className="w-4 h-4" />
-          New Purchase Order
-        </button>
-      </div>
+      <PageHeader
+        title="Purchase Order Management"
+        description="Create, approve, track, and attach supporting PDFs for 3-way reconciliation."
+        actions={
+          <button
+            type="button"
+            onClick={openCreateModal}
+            className="vs-btn-primary"
+          >
+            <Plus className="w-4 h-4" />
+            New Purchase Order
+          </button>
+        }
+      />
 
       {/* PO Dashboard KPIs */}
       <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-3">

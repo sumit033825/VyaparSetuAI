@@ -1,13 +1,24 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
-  AlertTriangle,
-  CheckCircle2,
   ExternalLink,
   ListChecks,
   RefreshCw,
 } from 'lucide-react'
 import { fetchActionCenter, updateActionStatus } from '../api/client'
+import { useAuth } from '../context/AuthContext'
+import { useWorkspace } from '../context/WorkspaceContext'
+import {
+  EmptyState,
+  ErrorState,
+  FilterBar,
+  LoadingSkeleton,
+  NoWorkspaceState,
+  PageHeader,
+  SearchInput,
+  StatusBadge,
+  useToast,
+} from '../components/ui'
 
 function routeForType(relType) {
   if (relType === 'invoice') return '/invoices'
@@ -18,18 +29,14 @@ function routeForType(relType) {
   return '/'
 }
 
-function priorityStyle(prio) {
-  if (prio === 'critical') return 'bg-rose-100 text-rose-800 border-rose-200'
-  if (prio === 'high') return 'bg-amber-100 text-amber-800 border-amber-200'
-  if (prio === 'medium') return 'bg-sky-100 text-sky-800 border-sky-200'
-  return 'bg-slate-100 text-slate-700 border-slate-200'
-}
-
 export default function ActionCenterPage() {
+  const { user } = useAuth()
+  const { activeWorkspaceId, loading: wsLoading } = useWorkspace()
+  const { toast } = useToast()
+
   const [items, setItems] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [msg, setMsg] = useState('')
 
   const [priorityFilter, setPriorityFilter] = useState('')
   const [categoryFilter, setCategoryFilter] = useState('')
@@ -37,6 +44,11 @@ export default function ActionCenterPage() {
   const [searchTerm, setSearchTerm] = useState('')
 
   async function loadActions() {
+    if (!activeWorkspaceId) {
+      setItems([])
+      setLoading(false)
+      return
+    }
     setLoading(true)
     setError('')
     try {
@@ -55,22 +67,29 @@ export default function ActionCenterPage() {
 
   useEffect(() => {
     loadActions()
-  }, [priorityFilter, categoryFilter, statusFilter])
+  }, [activeWorkspaceId, priorityFilter, categoryFilter, statusFilter])
 
   async function handleStatusChange(actionId, newStatus) {
-    setError('')
-    setMsg('')
     try {
       await updateActionStatus(actionId, {
         status: newStatus,
-        actor: 'demo_user',
+        actor: user?.email || 'workspace_user',
         notes: `Updated via Action Center UI to ${newStatus}`,
       })
-      setMsg(`Action ${actionId} marked as ${newStatus}.`)
+      toast.success(`Action ${actionId} marked as ${newStatus}.`)
       await loadActions()
     } catch (err) {
-      setError(err?.response?.data?.detail || 'Failed to update action status.')
+      toast.error(err?.response?.data?.detail || 'Failed to update action status.')
     }
+  }
+
+  if (!wsLoading && !activeWorkspaceId) {
+    return (
+      <NoWorkspaceState
+        title="No Workspace Selected"
+        description="Create or select a workspace to view prioritized discrepancy and approval actions."
+      />
+    )
   }
 
   const visibleItems = items.filter((it) => {
@@ -85,35 +104,34 @@ export default function ActionCenterPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900">AI Action Center</h1>
-          <p className="text-sm text-slate-600 mt-1">
-            Unified, deduplicated operational queue grounded in verified database evidence.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={loadActions}
-          className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
-        >
-          <RefreshCw className="h-4 w-4" />
-          Refresh
-        </button>
-      </div>
+      <PageHeader
+        title="AI Action Center"
+        description="Unified, deduplicated operational queue grounded in verified database evidence."
+        actions={
+          <button
+            type="button"
+            onClick={loadActions}
+            disabled={loading}
+            className="vs-btn-secondary"
+          >
+            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+            Refresh
+          </button>
+        }
+      />
 
-      <div className="rounded-xl border border-slate-200 bg-white p-4 flex flex-wrap gap-3">
-        <input
-          type="text"
-          placeholder="Search action ID, record ID, or explanation..."
-          value={searchTerm}
-          onChange={(e) => setSearchTerm(e.target.value)}
-          className="flex-1 min-w-[220px] rounded-lg border border-slate-300 bg-white text-slate-900 px-3 py-1.5 text-sm"
-        />
+      <FilterBar>
+        <div className="flex-1 min-w-[220px]">
+          <SearchInput
+            value={searchTerm}
+            onChange={setSearchTerm}
+            placeholder="Search action ID, record ID, or explanation..."
+          />
+        </div>
         <select
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
-          className="rounded-lg border border-slate-300 bg-white text-slate-900 px-3 py-1.5 text-sm"
+          className="vs-input w-full sm:w-44"
         >
           <option value="">All Statuses</option>
           <option value="open">Open</option>
@@ -124,7 +142,7 @@ export default function ActionCenterPage() {
         <select
           value={priorityFilter}
           onChange={(e) => setPriorityFilter(e.target.value)}
-          className="rounded-lg border border-slate-300 bg-white text-slate-900 px-3 py-1.5 text-sm"
+          className="vs-input w-full sm:w-44"
         >
           <option value="">All Priorities</option>
           <option value="critical">Critical</option>
@@ -135,7 +153,7 @@ export default function ActionCenterPage() {
         <select
           value={categoryFilter}
           onChange={(e) => setCategoryFilter(e.target.value)}
-          className="rounded-lg border border-slate-300 bg-white text-slate-900 px-3 py-1.5 text-sm"
+          className="vs-input w-full sm:w-52"
         >
           <option value="">All Categories</option>
           <option value="pending_investigation">Pending Investigation</option>
@@ -147,73 +165,53 @@ export default function ActionCenterPage() {
           <option value="high_value_payment">High-Value Payment</option>
           <option value="vendor_risk_alert">Vendor Risk Alert</option>
         </select>
-      </div>
+      </FilterBar>
 
-      {error && (
-        <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 flex items-center gap-2">
-          <AlertTriangle className="h-4 w-4 shrink-0" />
-          <span>{error}</span>
-        </div>
-      )}
-
-      {msg && (
-        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800 flex items-center gap-2">
-          <CheckCircle2 className="h-4 w-4 shrink-0" />
-          <span>{msg}</span>
-        </div>
-      )}
+      {error && <ErrorState message={error} onRetry={loadActions} />}
 
       {loading ? (
-        <div className="space-y-3">
-          {[1, 2, 3].map((i) => (
-            <div key={i} className="h-24 rounded-xl bg-slate-200/70 animate-pulse" />
-          ))}
-        </div>
+        <LoadingSkeleton variant="list" count={4} />
       ) : visibleItems.length === 0 ? (
-        <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
-          <ListChecks className="h-8 w-8 mx-auto text-slate-400 mb-2" />
-          No Action Center items match the selected filters.
-        </div>
+        <EmptyState
+          icon={ListChecks}
+          title="No Action Center items match"
+          description="Try clearing your search or status filters, or run reconciliation to generate new actions."
+        />
       ) : (
         <div className="space-y-4">
           {visibleItems.map((it) => (
-            <div
-              key={it.action_id}
-              className="rounded-xl border border-slate-200 bg-white p-5 space-y-3"
-            >
+            <div key={it.action_id} className="vs-card p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`text-xs px-2.5 py-0.5 rounded-full border font-semibold uppercase ${priorityStyle(
-                      it.priority
-                    )}`}
-                  >
-                    {it.priority}
-                  </span>
-                  <span className="text-xs font-mono text-slate-600">{it.action_id}</span>
-                  <span className="text-xs px-2 py-0.5 rounded bg-slate-100 text-slate-700">
+                <div className="flex flex-wrap items-center gap-2">
+                  <StatusBadge status={it.priority} />
+                  <span className="text-xs font-mono text-slate-400">{it.action_id}</span>
+                  <span className="text-xs px-2.5 py-0.5 rounded-lg bg-slate-800/80 border border-slate-700 text-slate-300">
                     {it.category}
                   </span>
                 </div>
-                <span className="text-xs font-semibold text-slate-700">Status: {it.status}</span>
+                <StatusBadge status={it.status} />
               </div>
 
-              <p className="text-sm text-slate-900">{it.explanation}</p>
-              <p className="text-xs text-slate-600">
-                <strong>Suggested Next Step:</strong> {it.suggested_next_step}
+              <p className="text-sm text-slate-100 leading-relaxed">{it.explanation}</p>
+              <p className="text-xs text-slate-400">
+                <strong className="text-slate-200">Suggested Next Step:</strong>{' '}
+                {it.suggested_next_step}
               </p>
 
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-800/80 text-xs">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-slate-500">Evidence:</span>
+                  <span className="text-slate-400">Evidence:</span>
                   {it.evidence_references.map((ref) => (
-                    <span key={ref} className="font-mono px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">
+                    <span
+                      key={ref}
+                      className="font-mono px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800 text-slate-300"
+                    >
                       {ref}
                     </span>
                   ))}
                   <Link
                     to={routeForType(it.related_record_type)}
-                    className="inline-flex items-center gap-1 text-indigo-600 font-semibold hover:underline ml-2"
+                    className="inline-flex items-center gap-1 text-indigo-400 font-medium hover:text-indigo-300 hover:underline ml-1"
                   >
                     Open Source <ExternalLink className="h-3 w-3" />
                   </Link>
@@ -224,7 +222,7 @@ export default function ActionCenterPage() {
                     <button
                       type="button"
                       onClick={() => handleStatusChange(it.action_id, 'in_review')}
-                      className="rounded border border-slate-300 px-2.5 py-1 text-slate-700 hover:bg-slate-50"
+                      className="vs-btn-secondary py-1.5 px-3 text-xs"
                     >
                       Mark In Review
                     </button>
@@ -233,7 +231,7 @@ export default function ActionCenterPage() {
                     <button
                       type="button"
                       onClick={() => handleStatusChange(it.action_id, 'resolved')}
-                      className="rounded bg-emerald-600 px-2.5 py-1 font-semibold text-white hover:bg-emerald-700"
+                      className="inline-flex items-center gap-1 rounded-xl bg-emerald-600/90 hover:bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-white transition"
                     >
                       Resolve
                     </button>
@@ -242,7 +240,7 @@ export default function ActionCenterPage() {
                     <button
                       type="button"
                       onClick={() => handleStatusChange(it.action_id, 'dismissed')}
-                      className="rounded bg-slate-700 px-2.5 py-1 font-semibold text-white hover:bg-slate-800"
+                      className="vs-btn-secondary py-1.5 px-3 text-xs text-slate-400 hover:text-white"
                     >
                       Dismiss
                     </button>

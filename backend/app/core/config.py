@@ -1,4 +1,5 @@
 from functools import lru_cache
+import os
 from pathlib import Path
 from typing import List, Optional
 
@@ -9,11 +10,19 @@ ROOT_DIR = Path(__file__).resolve().parents[3]
 ROOT_ENV_PATH = ROOT_DIR / ".env"
 
 
+def _resolve_env_file() -> str:
+    override = os.environ.get("VYAPARSETU_ENV_FILE", "").strip()
+    if override:
+        p = Path(override)
+        return str(p if p.is_absolute() else (ROOT_DIR / p).resolve())
+    return str(ROOT_ENV_PATH)
+
+
 class Settings(BaseSettings):
     """Application settings loaded from environment variables or root .env file."""
 
     model_config = SettingsConfigDict(
-        env_file=str(ROOT_ENV_PATH),
+        env_file=_resolve_env_file(),
         env_file_encoding="utf-8",
         extra="ignore",
     )
@@ -58,6 +67,26 @@ class Settings(BaseSettings):
     HIGH_VALUE_PAYMENT_THRESHOLD_INR: float = 100000.0
     DUE_SOON_DAYS_DEFAULT: int = 7
     VENDOR_CONCENTRATION_PCT_DEFAULT: float = 40.0
+
+    # Phase 4 M1/M2: Enterprise Authentication & Multi-Tenant Workspaces
+    AUTH_REQUIRED: bool = True
+    SUPABASE_URL: str = ""
+    SUPABASE_JWT_AUDIENCE: str = "authenticated"
+    SUPABASE_JWT_ALGORITHMS: str = "RS256,ES256"
+    SUPABASE_JWKS_CACHE_TTL_SECONDS: int = 3600
+    DB_APP_ROLE: Optional[str] = "vyaparsetu_app"
+    MIGRATION_DATABASE_URL: Optional[str] = None
+    STAGING_EXPECTED_PROJECT_REF: Optional[str] = None
+    BLOCKED_DB_PROJECT_REFS: Optional[str] = None
+    INVITATION_EXPIRY_HOURS: int = 72
+
+    @property
+    def supabase_jwt_algorithms_list(self) -> List[str]:
+        return [
+            alg.strip().upper()
+            for alg in self.SUPABASE_JWT_ALGORITHMS.split(",")
+            if alg.strip()
+        ]
 
     def resolve_upload_dir(self) -> Path:
         """Resolve UPLOAD_DIR inside backend/ (never inside frontend public folders)."""

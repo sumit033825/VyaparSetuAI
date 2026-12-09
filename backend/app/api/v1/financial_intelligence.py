@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import WorkspaceContext, get_current_workspace, require_workspace_role
 from app.core.config import get_settings
 from app.core.database import get_db_session
 from app.services.financial_intelligence_service import (
@@ -37,6 +38,7 @@ async def financial_dashboard_endpoint(
     as_of_date: Optional[date] = Query(default=None),
     vendor_id: Optional[str] = Query(default=None),
     include_demo: bool = Query(default=True),
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     settings = get_settings()
@@ -46,6 +48,7 @@ async def financial_dashboard_endpoint(
         as_of_date=as_of_date,
         vendor_id=vendor_id,
         include_demo=include_demo,
+        workspace_id=ctx.workspace_id,
     )
 
 
@@ -55,6 +58,7 @@ async def payables_summary_endpoint(
     vendor_id: Optional[str] = Query(default=None),
     overdue_only: bool = Query(default=False),
     payment_status: Optional[Literal["paid", "partially_paid", "unpaid"]] = Query(default=None),
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     settings = get_settings()
@@ -65,6 +69,7 @@ async def payables_summary_endpoint(
         vendor_id=vendor_id,
         overdue_only=overdue_only,
         payment_status=payment_status,
+        workspace_id=ctx.workspace_id,
     )
 
 
@@ -72,6 +77,7 @@ async def payables_summary_endpoint(
 async def invoice_ageing_endpoint(
     as_of_date: Optional[date] = Query(default=None),
     vendor_id: Optional[str] = Query(default=None),
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     settings = get_settings()
@@ -80,6 +86,7 @@ async def invoice_ageing_endpoint(
         settings=settings,
         as_of_date=as_of_date,
         vendor_id=vendor_id,
+        workspace_id=ctx.workspace_id,
     )
 
 
@@ -88,6 +95,7 @@ async def payment_planner_endpoint(
     as_of_date: Optional[date] = Query(default=None),
     horizon_days: int = Query(default=30, ge=1, le=365),
     vendor_id: Optional[str] = Query(default=None),
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     settings = get_settings()
@@ -97,6 +105,7 @@ async def payment_planner_endpoint(
         as_of_date=as_of_date,
         horizon_days=horizon_days,
         vendor_id=vendor_id,
+        workspace_id=ctx.workspace_id,
     )
 
 
@@ -105,6 +114,7 @@ async def cash_flow_insights_endpoint(
     as_of_date: Optional[date] = Query(default=None),
     weeks: int = Query(default=8, ge=1, le=26),
     months: int = Query(default=3, ge=1, le=12),
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     settings = get_settings()
@@ -114,12 +124,14 @@ async def cash_flow_insights_endpoint(
         as_of_date=as_of_date,
         weeks=weeks,
         months=months,
+        workspace_id=ctx.workspace_id,
     )
 
 
 @router.post("/payments/record")
 async def record_payment_endpoint(
     payload: RecordPaymentRequest,
+    _ctx: WorkspaceContext = Depends(require_workspace_role("owner", "admin")),
     session: AsyncSession = Depends(get_db_session),
 ):
     try:
@@ -134,6 +146,7 @@ async def record_payment_endpoint(
             payment_method=payload.payment_method,
             related_payment_id=payload.related_payment_id,
             notes=payload.notes,
+            workspace_id=_ctx.workspace_id,
         )
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc

@@ -26,15 +26,19 @@ from app.services.vendor_risk_service import get_vendor_risk_summary
 PRIORITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 
 
-async def _load_action_status_overrides(session: AsyncSession) -> Dict[str, Dict[str, Any]]:
+async def _load_action_status_overrides(
+    session: AsyncSession,
+    workspace_id: Optional[uuid.UUID] = None,
+) -> Dict[str, Dict[str, Any]]:
     """Read latest human status overrides for Action Center items from AuditLogORM."""
-    logs = (
-        await session.scalars(
-            select(AuditLogORM)
-            .where(AuditLogORM.target_type == "action_center_item")
-            .order_by(AuditLogORM.created_at.desc())
-        )
-    ).all()
+    stmt = (
+        select(AuditLogORM)
+        .where(AuditLogORM.target_type == "action_center_item")
+        .order_by(AuditLogORM.created_at.desc())
+    )
+    if workspace_id is not None:
+        stmt = stmt.where(AuditLogORM.workspace_id == workspace_id)
+    logs = (await session.scalars(stmt)).all()
     overrides: Dict[str, Dict[str, Any]] = {}
     for lg in logs:
         if lg.target_id not in overrides:
@@ -54,27 +58,42 @@ async def list_action_center_items(
     priority: Optional[str] = None,
     status_filter: Optional[str] = None,
     as_of_date: Optional[date] = None,
+    workspace_id: Optional[uuid.UUID] = None,
 ) -> Dict[str, Any]:
     """Consolidate deduplicated, evidence-grounded actions across VyaparSetu AI."""
     ref_date = as_of_date or date.today()
     now_iso = datetime.now(timezone.utc).isoformat()
-    thresholds = await get_effective_thresholds(session, settings)
+    thresholds = await get_effective_thresholds(session, settings, workspace_id=workspace_id)
     due_soon_days = thresholds["due_soon_days"]
 
-    overrides = await _load_action_status_overrides(session)
-    payables = await get_payables_summary(session, settings, as_of_date=ref_date)
-    vendor_risk = await get_vendor_risk_summary(session, settings, as_of_date=ref_date)
+    overrides = await _load_action_status_overrides(session, workspace_id=workspace_id)
+    payables = await get_payables_summary(
+        session, settings, as_of_date=ref_date, workspace_id=workspace_id
+    )
+    vendor_risk = await get_vendor_risk_summary(
+        session, settings, as_of_date=ref_date, workspace_id=workspace_id
+    )
 
-    approvals = (
-        await session.scalars(select(ApprovalRequestORM).where(ApprovalRequestORM.status == "pending"))
-    ).all()
-    reconciliations = (
-        await session.scalars(select(ReconciliationORM))
-    ).all()
-    invoices = (await session.scalars(select(InvoiceORM))).all()
-    investigations = (await session.scalars(select(InvestigationReportORM))).all()
-    pos = (await session.scalars(select(PurchaseOrderORM))).all()
-    grns = (await session.scalars(select(GoodsReceiptORM))).all()
+    app_stmt = select(ApprovalRequestORM).where(ApprovalRequestORM.status == "pending")
+    rec_stmt = select(ReconciliationORM)
+    inv_stmt = select(InvoiceORM)
+    invg_stmt = select(InvestigationReportORM)
+    po_stmt = select(PurchaseOrderORM)
+    grn_stmt = select(GoodsReceiptORM)
+    if workspace_id is not None:
+        app_stmt = app_stmt.where(ApprovalRequestORM.workspace_id == workspace_id)
+        rec_stmt = rec_stmt.where(ReconciliationORM.workspace_id == workspace_id)
+        inv_stmt = inv_stmt.where(InvoiceORM.workspace_id == workspace_id)
+        invg_stmt = invg_stmt.where(InvestigationReportORM.workspace_id == workspace_id)
+        po_stmt = po_stmt.where(PurchaseOrderORM.workspace_id == workspace_id)
+        grn_stmt = grn_stmt.where(GoodsReceiptORM.workspace_id == workspace_id)
+
+    approvals = (await session.scalars(app_stmt)).all()
+    reconciliations = (await session.scalars(rec_stmt)).all()
+    invoices = (await session.scalars(inv_stmt)).all()
+    investigations = (await session.scalars(invg_stmt)).all()
+    pos = (await session.scalars(po_stmt)).all()
+    grns = (await session.scalars(grn_stmt)).all()
 
     actions_by_id: Dict[str, Dict[str, Any]] = {}
 
@@ -288,8 +307,9 @@ async def get_action_detail(
     session: AsyncSession,
     settings: Settings,
     action_id: str,
+    workspace_id: Optional[uuid.UUID] = None,
 ) -> Dict[str, Any]:
-    res = await list_action_center_items(session, settings)
+    res = await list_action_center_items(session, settings, workspace_id=workspace_id)
     match = next((it for it in res["items"] if it["action_id"] == action_id), None)
     if match is None:
         raise LookupError(f"Action '{action_id}' not found.")
@@ -303,12 +323,14 @@ async def update_action_status(
     new_status: Literal["open", "in_review", "resolved", "dismissed"],
     actor: str,
     notes: Optional[str] = None,
+    workspace_id: Optional[uuid.UUID] = None,
 ) -> Dict[str, Any]:
     # Verify action exists
-    item = await get_action_detail(session, settings, action_id)
+    item = await get_action_detail(session, settings, action_id, workspace_id=workspace_id)
     now = datetime.now(timezone.utc)
     audit = AuditLogORM(
         audit_id=f"AUD-{uuid.uuid4().hex[:10].upper()}",
+        workspace_id=workspace_id,
         actor=actor.strip(),
         action=f"action_center_{new_status}",
         target_type="action_center_item",

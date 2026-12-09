@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import WorkspaceContext, get_current_workspace
 from app.core.config import get_settings
 from app.core.database import get_db_session
 from app.db.models import (
@@ -81,6 +82,7 @@ def _serialize_reconciliation(
 
 def _write_recon_audit(
     session: AsyncSession,
+    workspace_id: uuid.UUID,
     actor: str,
     action: str,
     reconciliation_id: str,
@@ -91,6 +93,7 @@ def _write_recon_audit(
     session.add(
         AuditLogORM(
             audit_id=f"AUD-{uuid.uuid4().hex[:10].upper()}",
+            workspace_id=workspace_id,
             actor=actor,
             action=action,
             target_type="reconciliation",
@@ -108,11 +111,15 @@ def _write_recon_audit(
 @router.post("/reconciliation/run", status_code=status.HTTP_201_CREATED)
 async def run_reconciliation(
     payload: ReconciliationRunRequest,
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     """Run deterministic 3-way reconciliation (PO <-> GRN <-> Invoice) and persist evidence."""
     invoice = await session.scalar(
-        select(InvoiceORM).where(InvoiceORM.invoice_id == payload.invoice_id)
+        select(InvoiceORM).where(
+            InvoiceORM.workspace_id == ctx.workspace_id,
+            InvoiceORM.invoice_id == payload.invoice_id,
+        )
     )
     if invoice is None:
         raise HTTPException(
@@ -125,10 +132,11 @@ async def run_reconciliation(
     if po_lookup:
         po = await session.scalar(
             select(PurchaseOrderORM).where(
+                PurchaseOrderORM.workspace_id == ctx.workspace_id,
                 or_(
                     PurchaseOrderORM.po_id == po_lookup,
                     PurchaseOrderORM.po_number == po_lookup,
-                )
+                ),
             )
         )
         if payload.po_id and po is None:
@@ -141,6 +149,7 @@ async def run_reconciliation(
 
     # Prevent duplicate active reconciliation records for the same invoice and PO
     dup_stmt = select(ReconciliationORM).where(
+        ReconciliationORM.workspace_id == ctx.workspace_id,
         ReconciliationORM.invoice_id == invoice.invoice_id,
         ReconciliationORM.review_status.in_(
             [ReviewStatus.PENDING.value, ReviewStatus.CONFIRMED.value]
@@ -174,14 +183,20 @@ async def run_reconciliation(
         po_items = list(
             (
                 await session.scalars(
-                    select(PurchaseOrderItemORM).where(PurchaseOrderItemORM.po_id == po_key)
+                    select(PurchaseOrderItemORM).where(
+                        PurchaseOrderItemORM.workspace_id == ctx.workspace_id,
+                        PurchaseOrderItemORM.po_id == po_key,
+                    )
                 )
             ).all()
         )
         grns = list(
             (
                 await session.scalars(
-                    select(GoodsReceiptORM).where(GoodsReceiptORM.po_id == po_key)
+                    select(GoodsReceiptORM).where(
+                        GoodsReceiptORM.workspace_id == ctx.workspace_id,
+                        GoodsReceiptORM.po_id == po_key,
+                    )
                 )
             ).all()
         )
@@ -191,13 +206,17 @@ async def run_reconciliation(
                 (
                     await session.scalars(
                         select(GoodsReceiptItemORM).where(
-                            GoodsReceiptItemORM.grn_id.in_(grn_id_list)
+                            GoodsReceiptItemORM.workspace_id == ctx.workspace_id,
+                            GoodsReceiptItemORM.grn_id.in_(grn_id_list),
                         )
                     )
                 ).all()
             )
         vendor = await session.scalar(
-            select(VendorORM).where(VendorORM.vendor_id == po.vendor_id)
+            select(VendorORM).where(
+                VendorORM.workspace_id == ctx.workspace_id,
+                VendorORM.vendor_id == po.vendor_id,
+            )
         )
 
     settings = get_settings()
@@ -217,6 +236,7 @@ async def run_reconciliation(
 
     rec_orm = ReconciliationORM(
         reconciliation_id=rec_id,
+        workspace_id=ctx.workspace_id,
         reconciliation_number=rec_num,
         invoice_id=invoice.invoice_id,
         po_id=outcome.po_id,
@@ -238,6 +258,7 @@ async def run_reconciliation(
     for lc in outcome.line_comparisons:
         li_orm = ReconciliationLineItemORM(
             reconciliation_id=rec_id,
+            workspace_id=ctx.workspace_id,
             po_item_id=lc.po_item_id,
             description=lc.description,
             hsn_sac=lc.hsn_sac,
@@ -260,6 +281,7 @@ async def run_reconciliation(
 
     _write_recon_audit(
         session,
+        workspace_id=ctx.workspace_id,
         actor=payload.actor,
         action="reconciliation_run",
         reconciliation_id=rec_id,
@@ -272,7 +294,6 @@ async def run_reconciliation(
         },
     )
     await session.commit()
-    await session.refresh(rec_orm)
     return _serialize_reconciliation(rec_orm, line_orms)
 
 
@@ -283,9 +304,14 @@ async def list_reconciliations(
     vendor_id: Optional[str] = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
-    stmt = select(ReconciliationORM).order_by(ReconciliationORM.created_at.desc())
+    stmt = (
+        select(ReconciliationORM)
+        .where(ReconciliationORM.workspace_id == ctx.workspace_id)
+        .order_by(ReconciliationORM.created_at.desc())
+    )
     if status_filter:
         stmt = stmt.where(ReconciliationORM.status == status_filter)
     if review_status:
@@ -300,19 +326,30 @@ async def list_reconciliations(
             (
                 await session.scalars(
                     select(ReconciliationLineItemORM).where(
-                        ReconciliationLineItemORM.reconciliation_id == rec.reconciliation_id
+                        ReconciliationLineItemORM.workspace_id == ctx.workspace_id,
+                        ReconciliationLineItemORM.reconciliation_id == rec.reconciliation_id,
                     )
                 )
             ).all()
         )
         items.append(_serialize_reconciliation(rec, lines))
 
-    total = int(await session.scalar(select(func.count()).select_from(ReconciliationORM)) or 0)
+    total = int(
+        await session.scalar(
+            select(func.count())
+            .select_from(ReconciliationORM)
+            .where(ReconciliationORM.workspace_id == ctx.workspace_id)
+        )
+        or 0
+    )
     matched = int(
         await session.scalar(
             select(func.count())
             .select_from(ReconciliationORM)
-            .where(ReconciliationORM.status == "MATCHED")
+            .where(
+                ReconciliationORM.workspace_id == ctx.workspace_id,
+                ReconciliationORM.status == "MATCHED",
+            )
         )
         or 0
     )
@@ -320,7 +357,10 @@ async def list_reconciliations(
         await session.scalar(
             select(func.count())
             .select_from(ReconciliationORM)
-            .where(ReconciliationORM.status.in_(["MISMATCHED", "MISSING_PO", "MISSING_GRN"]))
+            .where(
+                ReconciliationORM.workspace_id == ctx.workspace_id,
+                ReconciliationORM.status.in_(["MISMATCHED", "MISSING_PO", "MISSING_GRN"]),
+            )
         )
         or 0
     )
@@ -328,7 +368,10 @@ async def list_reconciliations(
         await session.scalar(
             select(func.count())
             .select_from(ReconciliationORM)
-            .where(ReconciliationORM.review_status == "PENDING")
+            .where(
+                ReconciliationORM.workspace_id == ctx.workspace_id,
+                ReconciliationORM.review_status == "PENDING",
+            )
         )
         or 0
     )
@@ -348,11 +391,15 @@ async def list_reconciliations(
 @router.get("/reconciliation/invoice/{invoice_id}")
 async def get_reconciliation_for_invoice(
     invoice_id: str,
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     rec = await session.scalar(
         select(ReconciliationORM)
-        .where(ReconciliationORM.invoice_id == invoice_id)
+        .where(
+            ReconciliationORM.workspace_id == ctx.workspace_id,
+            ReconciliationORM.invoice_id == invoice_id,
+        )
         .order_by(ReconciliationORM.created_at.desc())
     )
     if rec is None:
@@ -364,7 +411,8 @@ async def get_reconciliation_for_invoice(
         (
             await session.scalars(
                 select(ReconciliationLineItemORM).where(
-                    ReconciliationLineItemORM.reconciliation_id == rec.reconciliation_id
+                    ReconciliationLineItemORM.workspace_id == ctx.workspace_id,
+                    ReconciliationLineItemORM.reconciliation_id == rec.reconciliation_id,
                 )
             )
         ).all()
@@ -375,14 +423,16 @@ async def get_reconciliation_for_invoice(
 @router.get("/reconciliation/{reconciliation_id}")
 async def get_reconciliation_detail(
     reconciliation_id: str,
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     rec = await session.scalar(
         select(ReconciliationORM).where(
+            ReconciliationORM.workspace_id == ctx.workspace_id,
             or_(
                 ReconciliationORM.reconciliation_id == reconciliation_id,
                 ReconciliationORM.reconciliation_number == reconciliation_id,
-            )
+            ),
         )
     )
     if rec is None:
@@ -394,7 +444,8 @@ async def get_reconciliation_detail(
         (
             await session.scalars(
                 select(ReconciliationLineItemORM).where(
-                    ReconciliationLineItemORM.reconciliation_id == rec.reconciliation_id
+                    ReconciliationLineItemORM.workspace_id == ctx.workspace_id,
+                    ReconciliationLineItemORM.reconciliation_id == rec.reconciliation_id,
                 )
             )
         ).all()
@@ -404,6 +455,7 @@ async def get_reconciliation_detail(
             await session.scalars(
                 select(AuditLogORM)
                 .where(
+                    AuditLogORM.workspace_id == ctx.workspace_id,
                     AuditLogORM.target_type == "reconciliation",
                     AuditLogORM.target_id == rec.reconciliation_id,
                 )
@@ -430,11 +482,15 @@ async def get_reconciliation_detail(
 async def confirm_reconciliation(
     reconciliation_id: str,
     body: ReconciliationReviewRequest = ReconciliationReviewRequest(),
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     """Human approval gate: confirms reconciliation without executing payments or emails."""
     rec = await session.scalar(
-        select(ReconciliationORM).where(ReconciliationORM.reconciliation_id == reconciliation_id)
+        select(ReconciliationORM).where(
+            ReconciliationORM.workspace_id == ctx.workspace_id,
+            ReconciliationORM.reconciliation_id == reconciliation_id,
+        )
     )
     if rec is None:
         raise HTTPException(
@@ -455,14 +511,20 @@ async def confirm_reconciliation(
     rec.updated_at = now
 
     invoice = await session.scalar(
-        select(InvoiceORM).where(InvoiceORM.invoice_id == rec.invoice_id)
+        select(InvoiceORM).where(
+            InvoiceORM.workspace_id == ctx.workspace_id,
+            InvoiceORM.invoice_id == rec.invoice_id,
+        )
     )
     if invoice is not None:
         invoice.status = InvoiceStatus.APPROVED.value
         invoice.updated_at = now
         if rec.po_id and invoice.total_amount is not None:
             po = await session.scalar(
-                select(PurchaseOrderORM).where(PurchaseOrderORM.po_id == rec.po_id)
+                select(PurchaseOrderORM).where(
+                    PurchaseOrderORM.workspace_id == ctx.workspace_id,
+                    PurchaseOrderORM.po_id == rec.po_id,
+                )
             )
             if po is not None:
                 po.invoiced_amount = Decimal(str(po.invoiced_amount or 0)) + Decimal(
@@ -475,23 +537,24 @@ async def confirm_reconciliation(
 
     _write_recon_audit(
         session,
+        workspace_id=ctx.workspace_id,
         actor=body.reviewed_by,
         action="reconciliation_confirmed",
         reconciliation_id=rec.reconciliation_id,
         decision="CONFIRMED",
         details={"notes": body.notes, "payment_executed": False},
     )
-    await session.commit()
-    await session.refresh(rec)
     lines = list(
         (
             await session.scalars(
                 select(ReconciliationLineItemORM).where(
-                    ReconciliationLineItemORM.reconciliation_id == rec.reconciliation_id
+                    ReconciliationLineItemORM.workspace_id == ctx.workspace_id,
+                    ReconciliationLineItemORM.reconciliation_id == rec.reconciliation_id,
                 )
             )
         ).all()
     )
+    await session.commit()
     return _serialize_reconciliation(rec, lines)
 
 
@@ -499,11 +562,15 @@ async def confirm_reconciliation(
 async def reject_reconciliation(
     reconciliation_id: str,
     body: ReconciliationReviewRequest = ReconciliationReviewRequest(),
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     """Human rejection gate: marks reconciliation REJECTED and flags invoice."""
     rec = await session.scalar(
-        select(ReconciliationORM).where(ReconciliationORM.reconciliation_id == reconciliation_id)
+        select(ReconciliationORM).where(
+            ReconciliationORM.workspace_id == ctx.workspace_id,
+            ReconciliationORM.reconciliation_id == reconciliation_id,
+        )
     )
     if rec is None:
         raise HTTPException(
@@ -519,7 +586,10 @@ async def reject_reconciliation(
     rec.updated_at = now
 
     invoice = await session.scalar(
-        select(InvoiceORM).where(InvoiceORM.invoice_id == rec.invoice_id)
+        select(InvoiceORM).where(
+            InvoiceORM.workspace_id == ctx.workspace_id,
+            InvoiceORM.invoice_id == rec.invoice_id,
+        )
     )
     if invoice is not None:
         invoice.status = InvoiceStatus.REJECTED.value
@@ -527,21 +597,22 @@ async def reject_reconciliation(
 
     _write_recon_audit(
         session,
+        workspace_id=ctx.workspace_id,
         actor=body.reviewed_by,
         action="reconciliation_rejected",
         reconciliation_id=rec.reconciliation_id,
         decision="REJECTED",
         details={"notes": body.notes},
     )
-    await session.commit()
-    await session.refresh(rec)
     lines = list(
         (
             await session.scalars(
                 select(ReconciliationLineItemORM).where(
-                    ReconciliationLineItemORM.reconciliation_id == rec.reconciliation_id
+                    ReconciliationLineItemORM.workspace_id == ctx.workspace_id,
+                    ReconciliationLineItemORM.reconciliation_id == rec.reconciliation_id,
                 )
             )
         ).all()
     )
+    await session.commit()
     return _serialize_reconciliation(rec, lines)

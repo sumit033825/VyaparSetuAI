@@ -83,10 +83,12 @@ def _serialize_notification(n: NotificationORM) -> Dict[str, Any]:
 async def get_notification_preferences(
     session: AsyncSession,
     settings: Settings,
+    workspace_id: Optional[uuid.UUID] = None,
 ) -> Dict[str, Any]:
-    pref = await session.scalar(
-        select(NotificationPreferenceORM).where(NotificationPreferenceORM.preference_key == "default")
-    )
+    stmt = select(NotificationPreferenceORM).where(NotificationPreferenceORM.preference_key == "default")
+    if workspace_id is not None:
+        stmt = stmt.where(NotificationPreferenceORM.workspace_id == workspace_id)
+    pref = await session.scalar(stmt)
     return _serialize_preference(pref, settings)
 
 
@@ -98,6 +100,7 @@ async def update_notification_preferences(
     vendor_concentration_pct: Decimal,
     enabled_categories: List[str],
     updated_by: str,
+    workspace_id: Optional[uuid.UUID] = None,
 ) -> Dict[str, Any]:
     invalid_cats = [c for c in enabled_categories if c not in SUPPORTED_NOTIFICATION_CATEGORIES]
     if invalid_cats:
@@ -112,11 +115,13 @@ async def update_notification_preferences(
         raise ValueError("vendor_concentration_pct must be between 0.01 and 100.00.")
 
     now = datetime.now(timezone.utc)
-    pref = await session.scalar(
-        select(NotificationPreferenceORM).where(NotificationPreferenceORM.preference_key == "default")
-    )
+    p_stmt = select(NotificationPreferenceORM).where(NotificationPreferenceORM.preference_key == "default")
+    if workspace_id is not None:
+        p_stmt = p_stmt.where(NotificationPreferenceORM.workspace_id == workspace_id)
+    pref = await session.scalar(p_stmt)
     if pref is None:
         pref = NotificationPreferenceORM(
+            workspace_id=workspace_id,
             preference_key="default",
             due_soon_days=due_soon_days,
             high_value_threshold_inr=hv,
@@ -140,6 +145,7 @@ async def update_notification_preferences(
     session.add(
         AuditLogORM(
             audit_id=f"AUD-{uuid.uuid4().hex[:10].upper()}",
+            workspace_id=workspace_id,
             actor=updated_by.strip(),
             action="notification_preferences_updated",
             target_type="notification_preference",
@@ -159,7 +165,6 @@ async def update_notification_preferences(
         )
     )
     await session.commit()
-    await session.refresh(pref)
     return _serialize_preference(pref, settings)
 
 
@@ -167,28 +172,31 @@ async def sync_notifications(
     session: AsyncSession,
     settings: Settings,
     as_of_date: Optional[date] = None,
+    workspace_id: Optional[uuid.UUID] = None,
 ) -> Dict[str, Any]:
     """Generate grounded notifications with dedup_key deduplication and auto-resolve closed issues."""
     ref_date = as_of_date or date.today()
-    prefs = await get_notification_preferences(session, settings)
+    prefs = await get_notification_preferences(session, settings, workspace_id=workspace_id)
     enabled = set(prefs["enabled_categories"])
     due_soon_days = int(prefs["due_soon_days"])
     hv_threshold = _q2(Decimal(prefs["high_value_threshold_inr"]))
 
-    payables = await get_payables_summary(session, settings, as_of_date=ref_date)
-    vendor_risk = await get_vendor_risk_summary(session, settings, as_of_date=ref_date)
-    approvals = (
-        await session.scalars(select(ApprovalRequestORM).where(ApprovalRequestORM.status == "pending"))
-    ).all()
-    reconciliations = (
-        await session.scalars(
-            select(ReconciliationORM).where(
-                ReconciliationORM.status.in_(["mismatch", "partial_match"]),
-                ReconciliationORM.review_status == "pending",
-            )
-        )
-    ).all()
-    invoices = (await session.scalars(select(InvoiceORM))).all()
+    payables = await get_payables_summary(session, settings, as_of_date=ref_date, workspace_id=workspace_id)
+    vendor_risk = await get_vendor_risk_summary(session, settings, as_of_date=ref_date, workspace_id=workspace_id)
+    approvals_stmt = select(ApprovalRequestORM).where(ApprovalRequestORM.status == "pending")
+    reconciliations_stmt = select(ReconciliationORM).where(
+        ReconciliationORM.status.in_(["mismatch", "partial_match"]),
+        ReconciliationORM.review_status == "pending",
+    )
+    invoices_stmt = select(InvoiceORM)
+    if workspace_id is not None:
+        approvals_stmt = approvals_stmt.where(ApprovalRequestORM.workspace_id == workspace_id)
+        reconciliations_stmt = reconciliations_stmt.where(ReconciliationORM.workspace_id == workspace_id)
+        invoices_stmt = invoices_stmt.where(InvoiceORM.workspace_id == workspace_id)
+
+    approvals = (await session.scalars(approvals_stmt)).all()
+    reconciliations = (await session.scalars(reconciliations_stmt)).all()
+    invoices = (await session.scalars(invoices_stmt)).all()
 
     candidates: Dict[str, Dict[str, Any]] = {}
 
@@ -310,7 +318,10 @@ async def sync_notifications(
                 rel_id=vr["vendor_id"],
             )
 
-    existing_rows = (await session.scalars(select(NotificationORM))).all()
+    existing_stmt = select(NotificationORM)
+    if workspace_id is not None:
+        existing_stmt = existing_stmt.where(NotificationORM.workspace_id == workspace_id)
+    existing_rows = (await session.scalars(existing_stmt)).all()
     existing_by_key = {n.dedup_key: n for n in existing_rows}
 
     now = datetime.now(timezone.utc)
@@ -325,6 +336,7 @@ async def sync_notifications(
                     session.add(
                         NotificationORM(
                             notification_id=f"NTF-{uuid.uuid4().hex[:10].upper()}",
+                            workspace_id=workspace_id,
                             dedup_key=cand["dedup_key"],
                             category=cand["category"],
                             severity=cand["severity"],
@@ -361,6 +373,7 @@ async def sync_notifications(
             session.add(
                 AuditLogORM(
                     audit_id=f"AUD-{uuid.uuid4().hex[:10].upper()}",
+                    workspace_id=ex.workspace_id or workspace_id,
                     actor="system_sync",
                     action="notification_system_resolved",
                     target_type="notification",
@@ -388,11 +401,14 @@ async def list_notifications(
     category: Optional[str] = None,
     limit: int = 50,
     sync: bool = False,
+    workspace_id: Optional[uuid.UUID] = None,
 ) -> Dict[str, Any]:
     if sync:
-        await sync_notifications(session, settings)
+        await sync_notifications(session, settings, workspace_id=workspace_id)
 
     stmt = select(NotificationORM).order_by(NotificationORM.created_at.desc()).limit(limit)
+    if workspace_id is not None:
+        stmt = stmt.where(NotificationORM.workspace_id == workspace_id)
     if not include_dismissed:
         stmt = stmt.where(NotificationORM.is_dismissed.is_(False))
     if unread_only:
@@ -403,14 +419,14 @@ async def list_notifications(
         stmt = stmt.where(NotificationORM.category == category)
 
     rows = (await session.scalars(stmt)).all()
-    unread_count = int(
-        await session.scalar(
-            select(func.count())
-            .select_from(NotificationORM)
-            .where(NotificationORM.is_dismissed.is_(False), NotificationORM.is_read.is_(False))
-        )
-        or 0
+    unread_stmt = (
+        select(func.count())
+        .select_from(NotificationORM)
+        .where(NotificationORM.is_dismissed.is_(False), NotificationORM.is_read.is_(False))
     )
+    if workspace_id is not None:
+        unread_stmt = unread_stmt.where(NotificationORM.workspace_id == workspace_id)
+    unread_count = int(await session.scalar(unread_stmt) or 0)
 
     # Distinguish system_resolved vs user_dismissed via AuditLogORM without modifying schema
     resolution_map: Dict[str, str] = {}
@@ -447,22 +463,30 @@ async def list_notifications(
     }
 
 
-async def get_unread_count(session: AsyncSession) -> Dict[str, int]:
-    cnt = int(
-        await session.scalar(
-            select(func.count())
-            .select_from(NotificationORM)
-            .where(NotificationORM.is_dismissed.is_(False), NotificationORM.is_read.is_(False))
-        )
-        or 0
+async def get_unread_count(
+    session: AsyncSession,
+    workspace_id: Optional[uuid.UUID] = None,
+) -> Dict[str, int]:
+    stmt = (
+        select(func.count())
+        .select_from(NotificationORM)
+        .where(NotificationORM.is_dismissed.is_(False), NotificationORM.is_read.is_(False))
     )
+    if workspace_id is not None:
+        stmt = stmt.where(NotificationORM.workspace_id == workspace_id)
+    cnt = int(await session.scalar(stmt) or 0)
     return {"unread_count": cnt}
 
 
-async def get_notification_detail(session: AsyncSession, notification_id: str) -> Dict[str, Any]:
-    row = await session.scalar(
-        select(NotificationORM).where(NotificationORM.notification_id == notification_id)
-    )
+async def get_notification_detail(
+    session: AsyncSession,
+    notification_id: str,
+    workspace_id: Optional[uuid.UUID] = None,
+) -> Dict[str, Any]:
+    stmt = select(NotificationORM).where(NotificationORM.notification_id == notification_id)
+    if workspace_id is not None:
+        stmt = stmt.where(NotificationORM.workspace_id == workspace_id)
+    row = await session.scalar(stmt)
     if row is None:
         raise LookupError(f"Notification '{notification_id}' not found.")
     return _serialize_notification(row)
@@ -473,10 +497,12 @@ async def set_notification_read(
     notification_id: str,
     is_read: bool,
     actor: str,
+    workspace_id: Optional[uuid.UUID] = None,
 ) -> Dict[str, Any]:
-    row = await session.scalar(
-        select(NotificationORM).where(NotificationORM.notification_id == notification_id)
-    )
+    stmt = select(NotificationORM).where(NotificationORM.notification_id == notification_id)
+    if workspace_id is not None:
+        stmt = stmt.where(NotificationORM.workspace_id == workspace_id)
+    row = await session.scalar(stmt)
     if row is None:
         raise LookupError(f"Notification '{notification_id}' not found.")
 
@@ -488,6 +514,7 @@ async def set_notification_read(
     session.add(
         AuditLogORM(
             audit_id=f"AUD-{uuid.uuid4().hex[:10].upper()}",
+            workspace_id=row.workspace_id or workspace_id,
             actor=actor.strip(),
             action="notification_read" if is_read else "notification_unread",
             target_type="notification",
@@ -501,7 +528,6 @@ async def set_notification_read(
         )
     )
     await session.commit()
-    await session.refresh(row)
     return _serialize_notification(row)
 
 
@@ -510,10 +536,12 @@ async def dismiss_notification(
     notification_id: str,
     actor: str,
     notes: Optional[str] = None,
+    workspace_id: Optional[uuid.UUID] = None,
 ) -> Dict[str, Any]:
-    row = await session.scalar(
-        select(NotificationORM).where(NotificationORM.notification_id == notification_id)
-    )
+    stmt = select(NotificationORM).where(NotificationORM.notification_id == notification_id)
+    if workspace_id is not None:
+        stmt = stmt.where(NotificationORM.workspace_id == workspace_id)
+    row = await session.scalar(stmt)
     if row is None:
         raise LookupError(f"Notification '{notification_id}' not found.")
 
@@ -527,6 +555,7 @@ async def dismiss_notification(
     session.add(
         AuditLogORM(
             audit_id=f"AUD-{uuid.uuid4().hex[:10].upper()}",
+            workspace_id=row.workspace_id or workspace_id,
             actor=actor.strip(),
             action="notification_dismissed",
             target_type="notification",
@@ -544,22 +573,21 @@ async def dismiss_notification(
         )
     )
     await session.commit()
-    await session.refresh(row)
     return _serialize_notification(row)
 
 
 async def mark_all_notifications_read(
     session: AsyncSession,
     actor: str,
+    workspace_id: Optional[uuid.UUID] = None,
 ) -> Dict[str, Any]:
-    rows = (
-        await session.scalars(
-            select(NotificationORM).where(
-                NotificationORM.is_dismissed.is_(False),
-                NotificationORM.is_read.is_(False),
-            )
-        )
-    ).all()
+    stmt = select(NotificationORM).where(
+        NotificationORM.is_dismissed.is_(False),
+        NotificationORM.is_read.is_(False),
+    )
+    if workspace_id is not None:
+        stmt = stmt.where(NotificationORM.workspace_id == workspace_id)
+    rows = (await session.scalars(stmt)).all()
     now = datetime.now(timezone.utc)
     for row in rows:
         row.is_read = True
@@ -569,6 +597,7 @@ async def mark_all_notifications_read(
     session.add(
         AuditLogORM(
             audit_id=f"AUD-{uuid.uuid4().hex[:10].upper()}",
+            workspace_id=workspace_id,
             actor=actor.strip(),
             action="notifications_mark_all_read",
             target_type="notification",

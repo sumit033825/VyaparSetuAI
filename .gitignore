@@ -18,7 +18,9 @@ frontend/.vite/
 
 # Environment & Secrets
 .env
-.env.*.local
+.env.*
+!.env.example
+!.env.staging.example
 
 # Uploads & Runtime Artifacts
 backend/uploads/
@@ -29,3 +31,16 @@ backend/uploads/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Database / local data
+*.db
+*.sqlite3
+
+# Test artifacts
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Generated files
+backend/reports/
+backend/temp/

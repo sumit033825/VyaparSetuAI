@@ -16,6 +16,8 @@ import {
   runSemanticIndexing,
   runSemanticQuery,
 } from '../api/client'
+import { useWorkspace } from '../context/WorkspaceContext'
+import { NoWorkspaceState, PageHeader, useToast } from '../components/ui'
 
 const EXAMPLE_QUERIES = [
   'Find previous invoices with GST mismatches.',
@@ -38,6 +40,8 @@ function getRouteForSource(sourceType) {
 }
 
 export default function SemanticSearchPage() {
+  const { activeWorkspaceId, loading: wsLoading } = useWorkspace()
+  const { toast } = useToast()
   const [statusData, setStatusData] = useState(null)
   const [indexStats, setIndexStats] = useState(null)
   const [vendors, setVendors] = useState([])
@@ -54,6 +58,12 @@ export default function SemanticSearchPage() {
   const [error, setError] = useState(null)
 
   const loadMeta = async () => {
+    if (!activeWorkspaceId) {
+      setStatusData(null)
+      setIndexStats(null)
+      setVendors([])
+      return
+    }
     try {
       const [st, stats, vnd] = await Promise.all([
         fetchSemanticSearchStatus(),
@@ -69,8 +79,11 @@ export default function SemanticSearchPage() {
   }
 
   useEffect(() => {
+    setResponse(null)
+    setIndexNotice(null)
+    setError(null)
     loadMeta()
-  }, [])
+  }, [activeWorkspaceId])
 
   const handleIndex = async () => {
     setIndexing(true)
@@ -124,26 +137,34 @@ export default function SemanticSearchPage() {
     )
   }
 
+  if (!wsLoading && !activeWorkspaceId) {
+    return (
+      <NoWorkspaceState
+        title="No Workspace Selected"
+        description="Create or select a workspace to index documents and run workspace-isolated semantic search."
+      />
+    )
+  }
+
   const sieAvailable = statusData?.sie?.status === 'available'
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-semibold text-white">Semantic Intelligence Search</h2>
-          <p className="text-sm text-slate-400">
-            Superlinked SIE embeddings & reranking backed by Supabase pgvector
-          </p>
-        </div>
-        <button
-          onClick={handleIndex}
-          disabled={indexing}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-medium bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white transition"
-        >
-          <RefreshCw className={`w-4 h-4 ${indexing ? 'animate-spin' : ''}`} />
-          {indexing ? 'Indexing...' : 'Index Documents'}
-        </button>
-      </div>
+      <PageHeader
+        title="Semantic Intelligence Search"
+        description="Superlinked SIE embeddings & reranking backed by workspace-isolated Supabase pgvector."
+        actions={
+          <button
+            type="button"
+            onClick={handleIndex}
+            disabled={indexing}
+            className="vs-btn-primary"
+          >
+            <RefreshCw className={`w-4 h-4 ${indexing ? 'animate-spin' : ''}`} />
+            {indexing ? 'Indexing...' : 'Index Documents'}
+          </button>
+        }
+      />
 
       {/* SIE & pgvector Status Banner */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">

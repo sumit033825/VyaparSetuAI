@@ -2,6 +2,7 @@ from collections import defaultdict
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional
+import uuid
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -261,16 +262,33 @@ async def get_vendor_risk_summary(
     settings: Settings,
     risk_band_filter: Optional[str] = None,
     as_of_date: Optional[date] = None,
+    workspace_id: Optional[uuid.UUID] = None,
 ) -> Dict[str, Any]:
     ref_date = as_of_date or date.today()
-    thresholds = await get_effective_thresholds(session, settings)
-    vendors = (await session.scalars(select(VendorORM).order_by(VendorORM.name))).all()
-    invoices = (await session.scalars(select(InvoiceORM))).all()
-    recs = (await session.scalars(select(ReconciliationORM))).all()
-    grns = (await session.scalars(select(GoodsReceiptORM))).all()
-    pos = (await session.scalars(select(PurchaseOrderORM))).all()
-    payments = (await session.scalars(select(PaymentRecordORM))).all()
-    investigations = (await session.scalars(select(InvestigationReportORM))).all()
+    thresholds = await get_effective_thresholds(session, settings, workspace_id=workspace_id)
+    v_stmt = select(VendorORM).order_by(VendorORM.name)
+    inv_stmt = select(InvoiceORM)
+    rec_stmt = select(ReconciliationORM)
+    grn_stmt = select(GoodsReceiptORM)
+    po_stmt = select(PurchaseOrderORM)
+    pay_stmt = select(PaymentRecordORM)
+    invg_stmt = select(InvestigationReportORM)
+    if workspace_id is not None:
+        v_stmt = v_stmt.where(VendorORM.workspace_id == workspace_id)
+        inv_stmt = inv_stmt.where(InvoiceORM.workspace_id == workspace_id)
+        rec_stmt = rec_stmt.where(ReconciliationORM.workspace_id == workspace_id)
+        grn_stmt = grn_stmt.where(GoodsReceiptORM.workspace_id == workspace_id)
+        po_stmt = po_stmt.where(PurchaseOrderORM.workspace_id == workspace_id)
+        pay_stmt = pay_stmt.where(PaymentRecordORM.workspace_id == workspace_id)
+        invg_stmt = invg_stmt.where(InvestigationReportORM.workspace_id == workspace_id)
+
+    vendors = (await session.scalars(v_stmt)).all()
+    invoices = (await session.scalars(inv_stmt)).all()
+    recs = (await session.scalars(rec_stmt)).all()
+    grns = (await session.scalars(grn_stmt)).all()
+    pos = (await session.scalars(po_stmt)).all()
+    payments = (await session.scalars(pay_stmt)).all()
+    investigations = (await session.scalars(invg_stmt)).all()
 
     pay_agg = _aggregate_payments_by_invoice(payments)
 
@@ -340,8 +358,11 @@ async def get_vendor_risk_detail(
     settings: Settings,
     vendor_id: str,
     as_of_date: Optional[date] = None,
+    workspace_id: Optional[uuid.UUID] = None,
 ) -> Dict[str, Any]:
-    summary = await get_vendor_risk_summary(session, settings, as_of_date=as_of_date)
+    summary = await get_vendor_risk_summary(
+        session, settings, as_of_date=as_of_date, workspace_id=workspace_id
+    )
     match = next((it for it in summary["items"] if it["vendor_id"] == vendor_id), None)
     if match is None:
         raise LookupError(f"Vendor '{vendor_id}' not found.")
@@ -351,45 +372,51 @@ async def get_vendor_risk_detail(
 async def get_vendor_risk_history(
     session: AsyncSession,
     vendor_id: str,
+    workspace_id: Optional[uuid.UUID] = None,
 ) -> Dict[str, Any]:
-    vendor = await session.scalar(select(VendorORM).where(VendorORM.vendor_id == vendor_id))
+    v_stmt = select(VendorORM).where(VendorORM.vendor_id == vendor_id)
+    if workspace_id is not None:
+        v_stmt = v_stmt.where(VendorORM.workspace_id == workspace_id)
+    vendor = await session.scalar(v_stmt)
     if vendor is None:
         raise LookupError(f"Vendor '{vendor_id}' not found.")
 
-    invoices = (
-        await session.scalars(
-            select(InvoiceORM)
-            .where(InvoiceORM.vendor_id == vendor_id)
-            .order_by(InvoiceORM.created_at.desc())
-        )
-    ).all()
+    inv_stmt = (
+        select(InvoiceORM)
+        .where(InvoiceORM.vendor_id == vendor_id)
+        .order_by(InvoiceORM.created_at.desc())
+    )
+    rec_stmt = (
+        select(ReconciliationORM)
+        .where(ReconciliationORM.vendor_id == vendor_id)
+        .order_by(ReconciliationORM.created_at.desc())
+    )
+    grn_stmt = (
+        select(GoodsReceiptORM)
+        .where(GoodsReceiptORM.vendor_id == vendor_id)
+        .order_by(GoodsReceiptORM.created_at.desc())
+    )
+    if workspace_id is not None:
+        inv_stmt = inv_stmt.where(InvoiceORM.workspace_id == workspace_id)
+        rec_stmt = rec_stmt.where(ReconciliationORM.workspace_id == workspace_id)
+        grn_stmt = grn_stmt.where(GoodsReceiptORM.workspace_id == workspace_id)
+
+    invoices = (await session.scalars(inv_stmt)).all()
     inv_ids = [i.invoice_id for i in invoices]
 
-    recs = (
-        await session.scalars(
-            select(ReconciliationORM)
-            .where(ReconciliationORM.vendor_id == vendor_id)
-            .order_by(ReconciliationORM.created_at.desc())
+    recs = (await session.scalars(rec_stmt)).all()
+    grns = (await session.scalars(grn_stmt)).all()
+    if inv_ids:
+        invg_stmt = (
+            select(InvestigationReportORM)
+            .where(InvestigationReportORM.invoice_id.in_(inv_ids))
+            .order_by(InvestigationReportORM.created_at.desc())
         )
-    ).all()
-    grns = (
-        await session.scalars(
-            select(GoodsReceiptORM)
-            .where(GoodsReceiptORM.vendor_id == vendor_id)
-            .order_by(GoodsReceiptORM.created_at.desc())
-        )
-    ).all()
-    investigations = (
-        (
-            await session.scalars(
-                select(InvestigationReportORM)
-                .where(InvestigationReportORM.invoice_id.in_(inv_ids))
-                .order_by(InvestigationReportORM.created_at.desc())
-            )
-        ).all()
-        if inv_ids
-        else []
-    )
+        if workspace_id is not None:
+            invg_stmt = invg_stmt.where(InvestigationReportORM.workspace_id == workspace_id)
+        investigations = (await session.scalars(invg_stmt)).all()
+    else:
+        investigations = []
 
     events: List[Dict[str, Any]] = []
     for ig in investigations:

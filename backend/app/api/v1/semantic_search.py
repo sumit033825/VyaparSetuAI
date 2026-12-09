@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import WorkspaceContext, get_current_workspace
 from app.core.config import ROOT_ENV_PATH, get_settings
 from app.core.database import get_db_session
 from app.db.models import AuditLogORM, DocumentEmbeddingORM
@@ -84,14 +85,22 @@ def _write_search_audit(
 
 
 @router.get("/status")
-async def get_semantic_search_status(session: AsyncSession = Depends(get_db_session)):
+async def get_semantic_search_status(
+    ctx: WorkspaceContext = Depends(get_current_workspace),
+    session: AsyncSession = Depends(get_db_session),
+):
     settings = get_settings()
     sie_status = await check_sie_status(settings)
     pgvector_enabled = bool(
         await session.scalar(text("SELECT 1 FROM pg_extension WHERE extname = 'vector'"))
     )
     total_indexed = int(
-        await session.scalar(select(func.count()).select_from(DocumentEmbeddingORM)) or 0
+        await session.scalar(
+            select(func.count())
+            .select_from(DocumentEmbeddingORM)
+            .where(DocumentEmbeddingORM.workspace_id == ctx.workspace_id)
+        )
+        or 0
     )
     return {
         "sie": sie_status,
@@ -103,12 +112,26 @@ async def get_semantic_search_status(session: AsyncSession = Depends(get_db_sess
 
 
 @router.get("/index-stats")
-async def get_index_stats(session: AsyncSession = Depends(get_db_session)):
-    total = int(await session.scalar(select(func.count()).select_from(DocumentEmbeddingORM)) or 0)
-    stmt = select(
-        DocumentEmbeddingORM.source_type,
-        func.count().label("count"),
-    ).group_by(DocumentEmbeddingORM.source_type)
+async def get_index_stats(
+    ctx: WorkspaceContext = Depends(get_current_workspace),
+    session: AsyncSession = Depends(get_db_session),
+):
+    total = int(
+        await session.scalar(
+            select(func.count())
+            .select_from(DocumentEmbeddingORM)
+            .where(DocumentEmbeddingORM.workspace_id == ctx.workspace_id)
+        )
+        or 0
+    )
+    stmt = (
+        select(
+            DocumentEmbeddingORM.source_type,
+            func.count().label("count"),
+        )
+        .where(DocumentEmbeddingORM.workspace_id == ctx.workspace_id)
+        .group_by(DocumentEmbeddingORM.source_type)
+    )
     rows = (await session.execute(stmt)).all()
     by_source_type = {st: int(cnt or 0) for st, cnt in rows}
     return {
@@ -121,6 +144,7 @@ async def get_index_stats(session: AsyncSession = Depends(get_db_session)):
 @router.post("/index")
 async def run_semantic_indexing(
     payload: IndexRequest = IndexRequest(),
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     settings = get_settings()
@@ -129,6 +153,7 @@ async def run_semantic_indexing(
         settings=settings,
         source_types=payload.source_types,
         source_ids=payload.source_ids,
+        workspace_id=ctx.workspace_id,
     )
     _write_search_audit(
         session,
@@ -148,6 +173,7 @@ async def run_semantic_indexing(
 @router.post("/query")
 async def run_semantic_query(
     payload: SemanticQueryRequest,
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     settings = get_settings()
@@ -159,6 +185,7 @@ async def run_semantic_query(
         vendor_id=payload.vendor_id,
         limit=payload.limit,
         rerank=payload.rerank,
+        workspace_id=ctx.workspace_id,
     )
     _write_search_audit(
         session,

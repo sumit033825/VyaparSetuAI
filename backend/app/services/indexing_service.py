@@ -39,6 +39,7 @@ class IndexCandidate:
     metadata: Dict[str, Any]
     is_demo_data: bool
     data_origin: str
+    workspace_id: Optional[uuid.UUID] = None
 
 
 def _compute_hash(text: str, model_name: str) -> str:
@@ -109,13 +110,17 @@ async def collect_index_candidates(
     settings: Settings,
     source_types: Optional[List[str]] = None,
     source_ids: Optional[List[str]] = None,
+    workspace_id: Optional[uuid.UUID] = None,
 ) -> List[IndexCandidate]:
     types = set(source_types or SUPPORTED_SOURCE_TYPES)
     model = settings.SIE_EMBEDDING_MODEL
     candidates: List[IndexCandidate] = []
 
     if "vendor" in types:
-        for v in (await session.scalars(select(VendorORM))).all():
+        v_stmt = select(VendorORM)
+        if workspace_id is not None:
+            v_stmt = v_stmt.where(VendorORM.workspace_id == workspace_id)
+        for v in (await session.scalars(v_stmt)).all():
             txt = _build_vendor_text(v)
             candidates.append(
                 IndexCandidate(
@@ -127,11 +132,15 @@ async def collect_index_candidates(
                     metadata={"name": v.name, "gstin": v.gstin, "is_active": v.is_active},
                     is_demo_data=v.is_demo_data,
                     data_origin=v.data_origin,
+                    workspace_id=getattr(v, "workspace_id", None) or workspace_id,
                 )
             )
 
     if "invoice" in types:
-        for inv in (await session.scalars(select(InvoiceORM))).all():
+        i_stmt = select(InvoiceORM)
+        if workspace_id is not None:
+            i_stmt = i_stmt.where(InvoiceORM.workspace_id == workspace_id)
+        for inv in (await session.scalars(i_stmt)).all():
             txt = _build_invoice_text(inv)
             candidates.append(
                 IndexCandidate(
@@ -147,11 +156,15 @@ async def collect_index_candidates(
                     },
                     is_demo_data=inv.is_demo_data,
                     data_origin=inv.data_origin,
+                    workspace_id=getattr(inv, "workspace_id", None) or workspace_id,
                 )
             )
 
     if "purchase_order" in types:
-        for po in (await session.scalars(select(PurchaseOrderORM))).all():
+        p_stmt = select(PurchaseOrderORM)
+        if workspace_id is not None:
+            p_stmt = p_stmt.where(PurchaseOrderORM.workspace_id == workspace_id)
+        for po in (await session.scalars(p_stmt)).all():
             txt = _build_po_text(po)
             candidates.append(
                 IndexCandidate(
@@ -163,11 +176,15 @@ async def collect_index_candidates(
                     metadata={"po_number": po.po_number, "status": po.status},
                     is_demo_data=po.is_demo_data,
                     data_origin=po.data_origin,
+                    workspace_id=getattr(po, "workspace_id", None) or workspace_id,
                 )
             )
 
     if "goods_receipt" in types:
-        grns = (await session.scalars(select(GoodsReceiptORM))).all()
+        g_stmt = select(GoodsReceiptORM)
+        if workspace_id is not None:
+            g_stmt = g_stmt.where(GoodsReceiptORM.workspace_id == workspace_id)
+        grns = (await session.scalars(g_stmt)).all()
         for grn in grns:
             g_items = list(
                 (
@@ -187,11 +204,15 @@ async def collect_index_candidates(
                     metadata={"grn_number": grn.grn_number, "po_id": grn.po_id, "status": grn.status},
                     is_demo_data=grn.is_demo_data,
                     data_origin=grn.data_origin,
+                    workspace_id=getattr(grn, "workspace_id", None) or workspace_id,
                 )
             )
 
     if "reconciliation" in types:
-        for rec in (await session.scalars(select(ReconciliationORM))).all():
+        r_stmt = select(ReconciliationORM)
+        if workspace_id is not None:
+            r_stmt = r_stmt.where(ReconciliationORM.workspace_id == workspace_id)
+        for rec in (await session.scalars(r_stmt)).all():
             txt = _build_reconciliation_text(rec)
             candidates.append(
                 IndexCandidate(
@@ -207,6 +228,7 @@ async def collect_index_candidates(
                     },
                     is_demo_data=rec.is_demo_data,
                     data_origin=rec.data_origin,
+                    workspace_id=getattr(rec, "workspace_id", None) or workspace_id,
                 )
             )
 
@@ -222,6 +244,7 @@ async def index_documents(
     settings: Settings,
     source_types: Optional[List[str]] = None,
     source_ids: Optional[List[str]] = None,
+    workspace_id: Optional[uuid.UUID] = None,
 ) -> Dict[str, Any]:
     """Index changed or new documents into Supabase pgvector via SIE embeddings."""
     candidates = await collect_index_candidates(
@@ -229,6 +252,7 @@ async def index_documents(
         settings,
         source_types=source_types,
         source_ids=source_ids,
+        workspace_id=workspace_id,
     )
     if not candidates:
         return {
@@ -241,13 +265,12 @@ async def index_documents(
         }
 
     # Check existing hashes to skip unchanged documents
-    existing_rows = (
-        await session.scalars(
-            select(DocumentEmbeddingORM).where(
-                DocumentEmbeddingORM.embedding_model == settings.SIE_EMBEDDING_MODEL
-            )
-        )
-    ).all()
+    ex_stmt = select(DocumentEmbeddingORM).where(
+        DocumentEmbeddingORM.embedding_model == settings.SIE_EMBEDDING_MODEL
+    )
+    if workspace_id is not None:
+        ex_stmt = ex_stmt.where(DocumentEmbeddingORM.workspace_id == workspace_id)
+    existing_rows = (await session.scalars(ex_stmt)).all()
     existing_map = {(r.source_type, r.source_id): r for r in existing_rows}
 
     to_index: List[IndexCandidate] = []
@@ -318,6 +341,7 @@ async def index_documents(
                 session.add(
                     DocumentEmbeddingORM(
                         embedding_id=f"EMB-{uuid.uuid4().hex[:10].upper()}",
+                        workspace_id=c.workspace_id or workspace_id,
                         source_type=c.source_type,
                         source_id=c.source_id,
                         vendor_id=c.vendor_id,

@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import WorkspaceContext, get_current_workspace
 from app.core.config import get_settings
 from app.core.database import get_db_session
 from app.services.action_center_service import (
@@ -32,6 +33,7 @@ class ActionStatusUpdateRequest(BaseModel):
 async def vendor_risk_summary_endpoint(
     risk_band: Optional[Literal["low", "moderate", "elevated", "insufficient_data"]] = Query(default=None),
     as_of_date: Optional[date] = Query(default=None),
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     settings = get_settings()
@@ -40,6 +42,7 @@ async def vendor_risk_summary_endpoint(
         settings=settings,
         risk_band_filter=risk_band,
         as_of_date=as_of_date,
+        workspace_id=ctx.workspace_id,
     )
 
 
@@ -47,6 +50,7 @@ async def vendor_risk_summary_endpoint(
 async def vendor_risk_detail_endpoint(
     vendor_id: str,
     as_of_date: Optional[date] = Query(default=None),
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     settings = get_settings()
@@ -56,6 +60,7 @@ async def vendor_risk_detail_endpoint(
             settings=settings,
             vendor_id=vendor_id,
             as_of_date=as_of_date,
+            workspace_id=ctx.workspace_id,
         )
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
@@ -64,10 +69,13 @@ async def vendor_risk_detail_endpoint(
 @vendor_risk_router.get("/{vendor_id}/history")
 async def vendor_risk_history_endpoint(
     vendor_id: str,
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     try:
-        return await get_vendor_risk_history(session=session, vendor_id=vendor_id)
+        return await get_vendor_risk_history(
+            session=session, vendor_id=vendor_id, workspace_id=ctx.workspace_id
+        )
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
@@ -80,6 +88,7 @@ async def list_actions_endpoint(
         default=None, alias="status"
     ),
     as_of_date: Optional[date] = Query(default=None),
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     settings = get_settings()
@@ -90,17 +99,24 @@ async def list_actions_endpoint(
         priority=priority,
         status_filter=status_filter,
         as_of_date=as_of_date,
+        workspace_id=ctx.workspace_id,
     )
 
 
 @action_center_router.get("/{action_id}")
 async def get_action_detail_endpoint(
     action_id: str,
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     settings = get_settings()
     try:
-        return await get_action_detail(session=session, settings=settings, action_id=action_id)
+        return await get_action_detail(
+            session=session,
+            settings=settings,
+            action_id=action_id,
+            workspace_id=ctx.workspace_id,
+        )
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
@@ -109,6 +125,7 @@ async def get_action_detail_endpoint(
 async def update_action_status_endpoint(
     action_id: str,
     payload: ActionStatusUpdateRequest,
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     settings = get_settings()
@@ -120,6 +137,7 @@ async def update_action_status_endpoint(
             new_status=payload.status,
             actor=payload.actor,
             notes=payload.notes,
+            workspace_id=ctx.workspace_id,
         )
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc

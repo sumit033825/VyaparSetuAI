@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import WorkspaceContext, get_current_workspace
 from app.core.database import get_db_session
 from app.db.models import AuditLogORM, InvoiceORM, PurchaseOrderORM, VendorORM
 from app.models.invoice import Invoice
@@ -24,6 +25,7 @@ router = APIRouter(tags=["vendors"])
 
 def _write_vendor_audit(
     session: AsyncSession,
+    workspace_id: uuid.UUID,
     actor: str,
     action: str,
     vendor_id: str,
@@ -34,6 +36,7 @@ def _write_vendor_audit(
     session.add(
         AuditLogORM(
             audit_id=f"AUD-{uuid.uuid4().hex[:10].upper()}",
+            workspace_id=workspace_id,
             actor=actor,
             action=action,
             target_type="vendor",
@@ -48,8 +51,17 @@ def _write_vendor_audit(
     )
 
 
-async def _find_vendor(vendor_id: str, session: AsyncSession) -> VendorORM:
-    vendor = await session.scalar(select(VendorORM).where(VendorORM.vendor_id == vendor_id))
+async def _find_vendor(
+    vendor_id: str,
+    session: AsyncSession,
+    workspace_id: uuid.UUID,
+) -> VendorORM:
+    vendor = await session.scalar(
+        select(VendorORM).where(
+            VendorORM.vendor_id == vendor_id,
+            VendorORM.workspace_id == workspace_id,
+        )
+    )
     if vendor is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -61,11 +73,15 @@ async def _find_vendor(vendor_id: str, session: AsyncSession) -> VendorORM:
 @router.post("/vendors", status_code=status.HTTP_201_CREATED)
 async def create_vendor(
     payload: VendorCreateRequest,
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     """Create a new vendor with GSTIN checksum & duplicate GSTIN prevention."""
     existing_gstin = await session.scalar(
-        select(VendorORM.vendor_id).where(VendorORM.gstin == payload.gstin)
+        select(VendorORM.vendor_id).where(
+            VendorORM.workspace_id == ctx.workspace_id,
+            VendorORM.gstin == payload.gstin,
+        )
     )
     if existing_gstin:
         raise HTTPException(
@@ -85,6 +101,7 @@ async def create_vendor(
 
     vendor_orm = VendorORM(
         vendor_id=vendor_id,
+        workspace_id=ctx.workspace_id,
         name=payload.name.strip(),
         gstin=payload.gstin,
         state_code=state_code,
@@ -105,14 +122,14 @@ async def create_vendor(
     session.add(vendor_orm)
     _write_vendor_audit(
         session,
-        actor="demo_user",
+        workspace_id=ctx.workspace_id,
+        actor=ctx.user.email,
         action="vendor_created",
         vendor_id=vendor_id,
         decision="ACTIVE",
         details={"gstin": vendor_orm.gstin, "name": vendor_orm.name},
     )
     await session.commit()
-    await session.refresh(vendor_orm)
     return Vendor.model_validate(vendor_orm, from_attributes=True).model_dump(mode="json")
 
 
@@ -123,9 +140,14 @@ async def list_vendors(
     category: Optional[str] = Query(default=None),
     limit: int = Query(default=100, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
-    stmt = select(VendorORM).order_by(VendorORM.created_at.desc())
+    stmt = (
+        select(VendorORM)
+        .where(VendorORM.workspace_id == ctx.workspace_id)
+        .order_by(VendorORM.created_at.desc())
+    )
     if is_active is not None:
         stmt = stmt.where(VendorORM.is_active.is_(is_active))
     if category and category.strip():
@@ -143,10 +165,22 @@ async def list_vendors(
     rows = (await session.scalars(stmt.offset(offset).limit(limit))).all()
     items = [Vendor.model_validate(r, from_attributes=True).model_dump(mode="json") for r in rows]
 
-    total_vendors = int(await session.scalar(select(func.count()).select_from(VendorORM)) or 0)
+    total_vendors = int(
+        await session.scalar(
+            select(func.count())
+            .select_from(VendorORM)
+            .where(VendorORM.workspace_id == ctx.workspace_id)
+        )
+        or 0
+    )
     active_count = int(
         await session.scalar(
-            select(func.count()).select_from(VendorORM).where(VendorORM.is_active.is_(True))
+            select(func.count())
+            .select_from(VendorORM)
+            .where(
+                VendorORM.workspace_id == ctx.workspace_id,
+                VendorORM.is_active.is_(True),
+            )
         )
         or 0
     )
@@ -165,22 +199,27 @@ async def list_vendors(
 @router.get("/vendors/{vendor_id}")
 async def get_vendor_detail(
     vendor_id: str,
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
-    vendor = await _find_vendor(vendor_id, session)
+    vendor = await _find_vendor(vendor_id, session, ctx.workspace_id)
 
     po_count = int(
         await session.scalar(
             select(func.count())
             .select_from(PurchaseOrderORM)
-            .where(PurchaseOrderORM.vendor_id == vendor_id)
+            .where(
+                PurchaseOrderORM.workspace_id == ctx.workspace_id,
+                PurchaseOrderORM.vendor_id == vendor_id,
+            )
         )
         or 0
     )
     po_value = float(
         await session.scalar(
             select(func.coalesce(func.sum(PurchaseOrderORM.total_amount), 0)).where(
-                PurchaseOrderORM.vendor_id == vendor_id
+                PurchaseOrderORM.workspace_id == ctx.workspace_id,
+                PurchaseOrderORM.vendor_id == vendor_id,
             )
         )
         or 0.0
@@ -189,14 +228,18 @@ async def get_vendor_detail(
         await session.scalar(
             select(func.count())
             .select_from(InvoiceORM)
-            .where(InvoiceORM.vendor_id == vendor_id)
+            .where(
+                InvoiceORM.workspace_id == ctx.workspace_id,
+                InvoiceORM.vendor_id == vendor_id,
+            )
         )
         or 0
     )
     inv_value = float(
         await session.scalar(
             select(func.coalesce(func.sum(InvoiceORM.total_amount), 0)).where(
-                InvoiceORM.vendor_id == vendor_id
+                InvoiceORM.workspace_id == ctx.workspace_id,
+                InvoiceORM.vendor_id == vendor_id,
             )
         )
         or 0.0
@@ -206,6 +249,7 @@ async def get_vendor_detail(
             select(func.count())
             .select_from(InvoiceORM)
             .where(
+                InvoiceORM.workspace_id == ctx.workspace_id,
                 InvoiceORM.vendor_id == vendor_id,
                 InvoiceORM.status.in_(["flagged", "needs_review", "pending_approval"]),
             )
@@ -217,6 +261,7 @@ async def get_vendor_detail(
             select(func.count())
             .select_from(InvoiceORM)
             .where(
+                InvoiceORM.workspace_id == ctx.workspace_id,
                 InvoiceORM.vendor_id == vendor_id,
                 InvoiceORM.status.in_(["validated", "approved"]),
             )
@@ -241,13 +286,15 @@ async def get_vendor_detail(
 async def update_vendor(
     vendor_id: str,
     payload: VendorUpdateRequest,
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
-    vendor = await _find_vendor(vendor_id, session)
+    vendor = await _find_vendor(vendor_id, session, ctx.workspace_id)
 
     if payload.gstin is not None and payload.gstin != vendor.gstin:
         conflict_id = await session.scalar(
             select(VendorORM.vendor_id).where(
+                VendorORM.workspace_id == ctx.workspace_id,
                 VendorORM.gstin == payload.gstin,
                 VendorORM.vendor_id != vendor_id,
             )
@@ -278,48 +325,53 @@ async def update_vendor(
     vendor.updated_at = datetime.now(timezone.utc)
     _write_vendor_audit(
         session,
-        actor="demo_user",
+        workspace_id=ctx.workspace_id,
+        actor=ctx.user.email,
         action="vendor_updated",
         vendor_id=vendor_id,
         details={"name": vendor.name, "gstin": vendor.gstin},
     )
     await session.commit()
-    await session.refresh(vendor)
     return Vendor.model_validate(vendor, from_attributes=True).model_dump(mode="json")
 
 
 @router.post("/vendors/{vendor_id}/toggle-active")
 async def toggle_vendor_active(
     vendor_id: str,
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
-    vendor = await _find_vendor(vendor_id, session)
+    vendor = await _find_vendor(vendor_id, session, ctx.workspace_id)
     vendor.is_active = not bool(vendor.is_active)
     vendor.updated_at = datetime.now(timezone.utc)
     action = "vendor_activated" if vendor.is_active else "vendor_deactivated"
 
     _write_vendor_audit(
         session,
-        actor="demo_user",
+        workspace_id=ctx.workspace_id,
+        actor=ctx.user.email,
         action=action,
         vendor_id=vendor_id,
         decision="ACTIVE" if vendor.is_active else "INACTIVE",
     )
     await session.commit()
-    await session.refresh(vendor)
     return Vendor.model_validate(vendor, from_attributes=True).model_dump(mode="json")
 
 
 @router.get("/vendors/{vendor_id}/purchase-orders")
 async def list_vendor_purchase_orders(
     vendor_id: str,
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
-    vendor = await _find_vendor(vendor_id, session)
+    vendor = await _find_vendor(vendor_id, session, ctx.workspace_id)
     rows = (
         await session.scalars(
             select(PurchaseOrderORM)
-            .where(PurchaseOrderORM.vendor_id == vendor_id)
+            .where(
+                PurchaseOrderORM.workspace_id == ctx.workspace_id,
+                PurchaseOrderORM.vendor_id == vendor_id,
+            )
             .order_by(PurchaseOrderORM.created_at.desc())
         )
     ).all()
@@ -333,17 +385,19 @@ async def list_vendor_purchase_orders(
 @router.get("/vendors/{vendor_id}/invoices")
 async def list_vendor_invoices(
     vendor_id: str,
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
-    vendor = await _find_vendor(vendor_id, session)
+    vendor = await _find_vendor(vendor_id, session, ctx.workspace_id)
     rows = (
         await session.scalars(
             select(InvoiceORM)
             .where(
+                InvoiceORM.workspace_id == ctx.workspace_id,
                 or_(
                     InvoiceORM.vendor_id == vendor_id,
                     InvoiceORM.vendor_gstin == vendor.gstin,
-                )
+                ),
             )
             .order_by(InvoiceORM.created_at.desc())
         )

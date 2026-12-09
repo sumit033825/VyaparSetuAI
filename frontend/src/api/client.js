@@ -1,9 +1,103 @@
 import axios from 'axios'
+import { supabase } from '../lib/supabase'
 
 const apiClient = axios.create({
   baseURL: import.meta.env.VITE_API_BASE_URL || '/api/v1',
   timeout: 30000,
 })
+
+apiClient.interceptors.request.use(async (config) => {
+  if (supabase) {
+    const { data } = await supabase.auth.getSession()
+    const token = data?.session?.access_token
+    if (token) {
+      config.headers = config.headers || {}
+      config.headers.Authorization = `Bearer ${token}`
+    }
+  }
+  const activeWsId = localStorage.getItem('vyaparsetu_active_workspace_id')
+  if (activeWsId) {
+    config.headers = config.headers || {}
+    config.headers['X-Workspace-Id'] = activeWsId
+  }
+  return config
+})
+
+apiClient.interceptors.response.use(
+  (response) => response,
+  async (error) => {
+    const originalRequest = error?.config
+    if (
+      error?.response?.status === 401 &&
+      originalRequest &&
+      !originalRequest._retried &&
+      supabase
+    ) {
+      originalRequest._retried = true
+      const { data, error: refreshErr } = await supabase.auth.refreshSession()
+      if (!refreshErr && data?.session?.access_token) {
+        originalRequest.headers = originalRequest.headers || {}
+        originalRequest.headers.Authorization = `Bearer ${data.session.access_token}`
+        return apiClient(originalRequest)
+      }
+      await supabase.auth.signOut()
+      if (!window.location.pathname.startsWith('/login')) {
+        window.location.href = '/login?expired=1'
+      }
+    }
+    return Promise.reject(error)
+  }
+)
+
+export async function fetchAuthStatus() {
+  const { data } = await apiClient.get('/auth/status')
+  return data
+}
+
+export async function fetchAuthMe() {
+  const { data } = await apiClient.get('/auth/me')
+  return data
+}
+
+export async function updateAuthMe(payload) {
+  const { data } = await apiClient.patch('/auth/me', payload)
+  return data
+}
+
+export async function logoutAuthAudit() {
+  const { data } = await apiClient.post('/auth/logout')
+  return data
+}
+
+export async function fetchWorkspaces() {
+  const { data } = await apiClient.get('/workspaces')
+  return data
+}
+
+export async function createWorkspace(payload) {
+  const { data } = await apiClient.post('/workspaces', payload)
+  return data
+}
+
+export async function fetchWorkspaceMembers() {
+  const { data } = await apiClient.get('/workspaces/current/members')
+  return data
+}
+
+export async function inviteWorkspaceMember(payload) {
+  const { data } = await apiClient.post('/workspaces/current/invitations', payload)
+  return data
+}
+
+export async function acceptWorkspaceInvitation(token) {
+  const { data } = await apiClient.post('/workspaces/invitations/accept', { token })
+  return data
+}
+
+export async function updateWorkspaceMember(memberId, payload) {
+  const { data } = await apiClient.patch(`/workspaces/current/members/${memberId}`, payload)
+  return data
+}
 
 export async function fetchHealth() {
   const { data } = await apiClient.get('/health')
@@ -386,6 +480,20 @@ export async function fetchNotificationPreferences() {
 export async function updateNotificationPreferences(payload) {
   const { data } = await apiClient.put('/notification-preferences', payload)
   return data
+}
+
+export async function fetchReport(reportType, params = {}) {
+  const { data } = await apiClient.get(`/reports/${reportType}`, { params })
+  return data
+}
+
+export async function downloadReport(reportType, format = 'csv', params = {}) {
+  const response = await apiClient.get(`/reports/${reportType}/export`, {
+    params: { ...params, format },
+    responseType: 'blob',
+    timeout: 60000,
+  })
+  return response
 }
 
 export default apiClient

@@ -1,4 +1,5 @@
 from typing import Any, Dict, List, Optional
+import uuid
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,15 +22,17 @@ async def gather_evidence(
     settings: Settings,
     invoice_id: Optional[str] = None,
     reconciliation_id: Optional[str] = None,
+    workspace_id: Optional[uuid.UUID] = None,
 ) -> EvidenceBundle:
     """Retrieve structured DB records and Superlinked semantic evidence without inventing missing data."""
     rec: Optional[ReconciliationORM] = None
     inv: Optional[InvoiceORM] = None
 
     if reconciliation_id:
-        rec = await session.scalar(
-            select(ReconciliationORM).where(ReconciliationORM.reconciliation_id == reconciliation_id)
-        )
+        rec_stmt = select(ReconciliationORM).where(ReconciliationORM.reconciliation_id == reconciliation_id)
+        if workspace_id is not None:
+            rec_stmt = rec_stmt.where(ReconciliationORM.workspace_id == workspace_id)
+        rec = await session.scalar(rec_stmt)
         if rec is None:
             raise ValueError(f"Reconciliation '{reconciliation_id}' not found.")
         invoice_id = rec.invoice_id
@@ -37,16 +40,22 @@ async def gather_evidence(
     if not invoice_id:
         raise ValueError("Either invoice_id or reconciliation_id must be provided.")
 
-    inv = await session.scalar(select(InvoiceORM).where(InvoiceORM.invoice_id == invoice_id))
+    inv_stmt = select(InvoiceORM).where(InvoiceORM.invoice_id == invoice_id)
+    if workspace_id is not None:
+        inv_stmt = inv_stmt.where(InvoiceORM.workspace_id == workspace_id)
+    inv = await session.scalar(inv_stmt)
     if inv is None:
         raise ValueError(f"Invoice '{invoice_id}' not found.")
 
     if rec is None:
-        rec = await session.scalar(
+        rec_stmt = (
             select(ReconciliationORM)
             .where(ReconciliationORM.invoice_id == inv.invoice_id)
             .order_by(ReconciliationORM.created_at.desc())
         )
+        if workspace_id is not None:
+            rec_stmt = rec_stmt.where(ReconciliationORM.workspace_id == workspace_id)
+        rec = await session.scalar(rec_stmt)
 
     items: List[EvidenceItem] = []
 
@@ -125,9 +134,15 @@ async def gather_evidence(
     vendor: Optional[VendorORM] = None
     v_id = inv.vendor_id or (rec.vendor_id if rec else None)
     if v_id:
-        vendor = await session.scalar(select(VendorORM).where(VendorORM.vendor_id == v_id))
+        v_stmt = select(VendorORM).where(VendorORM.vendor_id == v_id)
+        if workspace_id is not None:
+            v_stmt = v_stmt.where(VendorORM.workspace_id == workspace_id)
+        vendor = await session.scalar(v_stmt)
     elif inv.vendor_gstin:
-        vendor = await session.scalar(select(VendorORM).where(VendorORM.gstin == inv.vendor_gstin))
+        v_stmt = select(VendorORM).where(VendorORM.gstin == inv.vendor_gstin)
+        if workspace_id is not None:
+            v_stmt = v_stmt.where(VendorORM.workspace_id == workspace_id)
+        vendor = await session.scalar(v_stmt)
 
     if vendor is not None:
         items.append(
@@ -152,11 +167,15 @@ async def gather_evidence(
 
     po: Optional[PurchaseOrderORM] = None
     if rec and rec.po_id:
-        po = await session.scalar(select(PurchaseOrderORM).where(PurchaseOrderORM.po_id == rec.po_id))
+        po_stmt = select(PurchaseOrderORM).where(PurchaseOrderORM.po_id == rec.po_id)
+        if workspace_id is not None:
+            po_stmt = po_stmt.where(PurchaseOrderORM.workspace_id == workspace_id)
+        po = await session.scalar(po_stmt)
     elif inv.po_number:
-        po = await session.scalar(
-            select(PurchaseOrderORM).where(PurchaseOrderORM.po_number == inv.po_number)
-        )
+        po_stmt = select(PurchaseOrderORM).where(PurchaseOrderORM.po_number == inv.po_number)
+        if workspace_id is not None:
+            po_stmt = po_stmt.where(PurchaseOrderORM.workspace_id == workspace_id)
+        po = await session.scalar(po_stmt)
 
     if po is not None:
         po_key = po.po_id or po.po_number
@@ -178,11 +197,10 @@ async def gather_evidence(
                 },
             )
         )
-        grns = (
-            await session.scalars(
-                select(GoodsReceiptORM).where(GoodsReceiptORM.po_id == po_key)
-            )
-        ).all()
+        grn_stmt = select(GoodsReceiptORM).where(GoodsReceiptORM.po_id == po_key)
+        if workspace_id is not None:
+            grn_stmt = grn_stmt.where(GoodsReceiptORM.workspace_id == workspace_id)
+        grns = (await session.scalars(grn_stmt)).all()
         for grn in grns:
             items.append(
                 EvidenceItem(
@@ -218,6 +236,7 @@ async def gather_evidence(
                 source_types=None,
                 limit=5,
                 rerank=False,
+                workspace_id=workspace_id or inv.workspace_id,
             )
             sie_status = sem_res.get("status", "unavailable")
             for match in sem_res.get("results", []):

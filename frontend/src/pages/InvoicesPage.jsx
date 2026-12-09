@@ -25,6 +25,8 @@ import {
   runReconciliation,
   uploadInvoiceFile,
 } from '../api/client'
+import { useWorkspace } from '../context/WorkspaceContext'
+import { NoWorkspaceState, PageHeader, useToast } from '../components/ui'
 
 const STATUS_STYLES = {
   validated: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
@@ -66,6 +68,8 @@ function formatInr(value) {
 
 export default function InvoicesPage() {
   const navigate = useNavigate()
+  const { activeWorkspaceId, loading: wsLoading } = useWorkspace()
+  const { toast } = useToast()
   const [invoices, setInvoices] = useState([])
   const [batches, setBatches] = useState([])
   const [statusFilter, setStatusFilter] = useState('')
@@ -86,6 +90,13 @@ export default function InvoicesPage() {
   const fileInputRef = useRef(null)
 
   const loadAll = async (filter = statusFilter, batchId = selectedBatchId) => {
+    if (!activeWorkspaceId) {
+      setInvoices([])
+      setBatches([])
+      setSelectedInvoice(null)
+      setLoading(false)
+      return
+    }
     setLoading(true)
     setError(null)
     try {
@@ -103,8 +114,9 @@ export default function InvoicesPage() {
   }
 
   useEffect(() => {
+    setSelectedInvoice(null)
     loadAll(statusFilter, selectedBatchId)
-  }, [statusFilter, selectedBatchId])
+  }, [activeWorkspaceId, statusFilter, selectedBatchId])
 
   const handleFileUpload = async (file) => {
     if (!file) return
@@ -200,16 +212,22 @@ export default function InvoicesPage() {
     }
   }
 
+  if (!wsLoading && !activeWorkspaceId) {
+    return (
+      <NoWorkspaceState
+        title="No Workspace Selected"
+        description="Create or select a workspace to upload invoices, run OCR extraction, and manage document batches."
+      />
+    )
+  }
+
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-semibold text-white">Multi-Document Invoice Intelligence</h2>
-          <p className="text-sm text-slate-400">
-            Page-isolated extraction for Tax Invoices, Credit Notes & Debit Notes with signed GST reconciliation
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
+      <PageHeader
+        title="Multi-Document Invoice Intelligence"
+        description="Page-isolated extraction for Tax Invoices, Credit Notes & Debit Notes with signed GST reconciliation."
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
           {selectedBatchId && (
             <button
               onClick={() => setSelectedBatchId('')}
@@ -230,7 +248,8 @@ export default function InvoicesPage() {
             <option value="pending_approval">Pending Approval</option>
           </select>
         </div>
-      </div>
+        }
+      />
 
       {/* Drag & Drop Upload Zone */}
       <div

@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import WorkspaceContext, get_current_workspace
 from app.core.config import get_settings
 from app.core.database import get_db_session
 from app.db.models import AuditLogORM, DocumentBatchORM, InvoiceORM, PurchaseOrderORM, VendorORM
@@ -39,6 +40,7 @@ async def _process_segment(
     batch_id: Optional[str],
     file_hash_sha256: str,
     session: AsyncSession,
+    workspace_id: uuid.UUID,
 ):
     settings = get_settings()
     extracted = parse_invoice_text(
@@ -60,19 +62,24 @@ async def _process_segment(
         settings=settings,
         ocr_success=segment.ocr_success,
         current_batch_id=batch_id,
+        workspace_id=workspace_id,
     )
 
     matched_vendor_id = None
     if extracted.vendor_gstin:
         matched_vendor_id = await session.scalar(
-            select(VendorORM.vendor_id).where(VendorORM.gstin == extracted.vendor_gstin.upper())
+            select(VendorORM.vendor_id).where(
+                VendorORM.workspace_id == workspace_id,
+                VendorORM.gstin == extracted.vendor_gstin.upper(),
+            )
         )
 
     matched_po_number = None
     if extracted.po_number:
         matched_po_number = await session.scalar(
             select(PurchaseOrderORM.po_number).where(
-                PurchaseOrderORM.po_number == extracted.po_number
+                PurchaseOrderORM.workspace_id == workspace_id,
+                PurchaseOrderORM.po_number == extracted.po_number,
             )
         )
 
@@ -129,9 +136,14 @@ async def list_invoices(
     status_filter: str | None = Query(default=None, alias="status"),
     batch_id: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=200),
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
-    stmt = select(InvoiceORM).order_by(InvoiceORM.created_at.desc())
+    stmt = (
+        select(InvoiceORM)
+        .where(InvoiceORM.workspace_id == ctx.workspace_id)
+        .order_by(InvoiceORM.created_at.desc())
+    )
     if status_filter:
         stmt = stmt.where(InvoiceORM.status == status_filter)
     if batch_id:
@@ -144,6 +156,7 @@ async def list_invoices(
 @router.post("/invoices/upload", status_code=status.HTTP_201_CREATED)
 async def upload_invoice(
     file: UploadFile = File(...),
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     """
@@ -155,10 +168,16 @@ async def upload_invoice(
 
     # Level 1: File-level SHA-256 duplicate check (checks both batches and legacy single invoices)
     existing_batch = await session.scalar(
-        select(DocumentBatchORM).where(DocumentBatchORM.file_hash_sha256 == stored.sha256_hash)
+        select(DocumentBatchORM).where(
+            DocumentBatchORM.workspace_id == ctx.workspace_id,
+            DocumentBatchORM.file_hash_sha256 == stored.sha256_hash,
+        )
     )
     existing_invoice = await session.scalar(
-        select(InvoiceORM).where(InvoiceORM.file_hash_sha256 == stored.sha256_hash)
+        select(InvoiceORM).where(
+            InvoiceORM.workspace_id == ctx.workspace_id,
+            InvoiceORM.file_hash_sha256 == stored.sha256_hash,
+        )
     )
     if existing_batch is not None or existing_invoice is not None:
         stored.stored_path.unlink(missing_ok=True)
@@ -166,7 +185,8 @@ async def upload_invoice(
         session.add(
             AuditLogORM(
                 audit_id=f"AUD-{uuid.uuid4().hex[:10].upper()}",
-                actor="system",
+                workspace_id=ctx.workspace_id,
+                actor=ctx.user.email,
                 action="duplicate_upload_blocked",
                 target_type="invoice" if existing_invoice else "document_batch",
                 target_id=target_id,
@@ -212,6 +232,7 @@ async def upload_invoice(
 
     batch_orm = DocumentBatchORM(
         batch_id=batch_id,
+        workspace_id=ctx.workspace_id,
         source_filename=stored.source_filename,
         stored_filename=stored.stored_filename,
         file_content_type=stored.content_type,
@@ -243,6 +264,7 @@ async def upload_invoice(
             batch_id=batch_id,
             file_hash_sha256=stored.sha256_hash,
             session=session,
+            workspace_id=ctx.workspace_id,
         )
         if validation.status == InvoiceStatus.VALIDATED:
             successful_count += 1
@@ -251,6 +273,7 @@ async def upload_invoice(
 
         doc_orm = InvoiceORM(
             invoice_id=invoice_id,
+            workspace_id=ctx.workspace_id,
             batch_id=batch_id,
             source_filename=stored.source_filename,
             stored_filename=stored.stored_filename,
@@ -279,9 +302,6 @@ async def upload_invoice(
     batch_orm.needs_review_count = needs_review_count
 
     await session.commit()
-    for doc_orm in created_docs:
-        await session.refresh(doc_orm)
-    await session.refresh(batch_orm)
 
     serialized_docs = [
         Invoice.model_validate(d, from_attributes=True).model_dump(mode="json") for d in created_docs
@@ -298,11 +318,15 @@ async def upload_invoice(
 @router.get("/document-batches")
 async def list_document_batches(
     limit: int = Query(default=50, ge=1, le=200),
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     rows = (
         await session.scalars(
-            select(DocumentBatchORM).order_by(DocumentBatchORM.created_at.desc()).limit(limit)
+            select(DocumentBatchORM)
+            .where(DocumentBatchORM.workspace_id == ctx.workspace_id)
+            .order_by(DocumentBatchORM.created_at.desc())
+            .limit(limit)
         )
     ).all()
     items = [
@@ -314,10 +338,14 @@ async def list_document_batches(
 @router.get("/document-batches/{batch_id}/documents")
 async def list_batch_documents(
     batch_id: str,
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     batch = await session.scalar(
-        select(DocumentBatchORM).where(DocumentBatchORM.batch_id == batch_id)
+        select(DocumentBatchORM).where(
+            DocumentBatchORM.workspace_id == ctx.workspace_id,
+            DocumentBatchORM.batch_id == batch_id,
+        )
     )
     if batch is None:
         raise HTTPException(
@@ -327,7 +355,10 @@ async def list_batch_documents(
     rows = (
         await session.scalars(
             select(InvoiceORM)
-            .where(InvoiceORM.batch_id == batch_id)
+            .where(
+                InvoiceORM.workspace_id == ctx.workspace_id,
+                InvoiceORM.batch_id == batch_id,
+            )
             .order_by(InvoiceORM.created_at.asc())
         )
     ).all()
@@ -342,10 +373,14 @@ async def list_batch_documents(
 @router.get("/document-batches/{batch_id}/file")
 async def get_batch_source_file(
     batch_id: str,
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     batch = await session.scalar(
-        select(DocumentBatchORM).where(DocumentBatchORM.batch_id == batch_id)
+        select(DocumentBatchORM).where(
+            DocumentBatchORM.workspace_id == ctx.workspace_id,
+            DocumentBatchORM.batch_id == batch_id,
+        )
     )
     if batch is None or not batch.stored_filename:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source file not found.")
@@ -366,11 +401,15 @@ async def get_batch_source_file(
 @router.post("/document-batches/{batch_id}/reprocess")
 async def reprocess_batch(
     batch_id: str,
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     """Idempotently reprocess a complete document batch without creating duplicate records."""
     batch = await session.scalar(
-        select(DocumentBatchORM).where(DocumentBatchORM.batch_id == batch_id)
+        select(DocumentBatchORM).where(
+            DocumentBatchORM.workspace_id == ctx.workspace_id,
+            DocumentBatchORM.batch_id == batch_id,
+        )
     )
     if batch is None or not batch.stored_filename:
         raise HTTPException(
@@ -393,7 +432,10 @@ async def reprocess_batch(
         (
             await session.scalars(
                 select(InvoiceORM)
-                .where(InvoiceORM.batch_id == batch_id)
+                .where(
+                    InvoiceORM.workspace_id == ctx.workspace_id,
+                    InvoiceORM.batch_id == batch_id,
+                )
                 .order_by(InvoiceORM.created_at.asc())
             )
         ).all()
@@ -409,6 +451,7 @@ async def reprocess_batch(
         else:
             doc_orm = InvoiceORM(
                 invoice_id=f"INV-{uuid.uuid4().hex[:10].upper()}",
+                workspace_id=ctx.workspace_id,
                 batch_id=batch_id,
                 source_filename=batch.source_filename,
                 stored_filename=batch.stored_filename,
@@ -427,6 +470,7 @@ async def reprocess_batch(
             batch_id=batch_id,
             file_hash_sha256=batch.file_hash_sha256,
             session=session,
+            workspace_id=ctx.workspace_id,
         )
         _apply_extracted_to_orm(
             row=doc_orm,
@@ -451,9 +495,6 @@ async def reprocess_batch(
     batch.warnings = ocr_result.warnings
 
     await session.commit()
-    await session.refresh(batch)
-    for d in updated_docs:
-        await session.refresh(d)
 
     return {
         "batch": DocumentBatch.model_validate(batch, from_attributes=True).model_dump(mode="json"),
@@ -464,8 +505,17 @@ async def reprocess_batch(
     }
 
 
-async def _reprocess_single_document(invoice_id: str, session: AsyncSession) -> dict:
-    row = await session.scalar(select(InvoiceORM).where(InvoiceORM.invoice_id == invoice_id))
+async def _reprocess_single_document(
+    invoice_id: str,
+    session: AsyncSession,
+    workspace_id: uuid.UUID,
+) -> dict:
+    row = await session.scalar(
+        select(InvoiceORM).where(
+            InvoiceORM.workspace_id == workspace_id,
+            InvoiceORM.invoice_id == invoice_id,
+        )
+    )
     if row is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -515,6 +565,7 @@ async def _reprocess_single_document(invoice_id: str, session: AsyncSession) -> 
         batch_id=row.batch_id,
         file_hash_sha256=row.file_hash_sha256 or "",
         session=session,
+        workspace_id=workspace_id,
     )
     _apply_extracted_to_orm(
         row=row,
@@ -527,7 +578,6 @@ async def _reprocess_single_document(invoice_id: str, session: AsyncSession) -> 
     )
 
     await session.commit()
-    await session.refresh(row)
     return Invoice.model_validate(row, from_attributes=True).model_dump(mode="json")
 
 
@@ -535,9 +585,15 @@ async def _reprocess_single_document(invoice_id: str, session: AsyncSession) -> 
 @router.get("/documents/{invoice_id}")
 async def get_invoice_detail(
     invoice_id: str,
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
-    row = await session.scalar(select(InvoiceORM).where(InvoiceORM.invoice_id == invoice_id))
+    row = await session.scalar(
+        select(InvoiceORM).where(
+            InvoiceORM.workspace_id == ctx.workspace_id,
+            InvoiceORM.invoice_id == invoice_id,
+        )
+    )
     if row is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -549,9 +605,15 @@ async def get_invoice_detail(
 @router.get("/invoices/{invoice_id}/status")
 async def get_invoice_status(
     invoice_id: str,
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
-    row = await session.scalar(select(InvoiceORM).where(InvoiceORM.invoice_id == invoice_id))
+    row = await session.scalar(
+        select(InvoiceORM).where(
+            InvoiceORM.workspace_id == ctx.workspace_id,
+            InvoiceORM.invoice_id == invoice_id,
+        )
+    )
     if row is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -578,19 +640,26 @@ async def get_invoice_status(
 @router.post("/documents/{invoice_id}/reprocess")
 async def reprocess_invoice(
     invoice_id: str,
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
-    return await _reprocess_single_document(invoice_id, session)
+    return await _reprocess_single_document(invoice_id, session, ctx.workspace_id)
 
 
 @router.post("/documents/{invoice_id}/confirm")
 async def confirm_document_review(
     invoice_id: str,
     body: ConfirmReviewRequest,
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     """Human review confirmation action with immutable audit log."""
-    row = await session.scalar(select(InvoiceORM).where(InvoiceORM.invoice_id == invoice_id))
+    row = await session.scalar(
+        select(InvoiceORM).where(
+            InvoiceORM.workspace_id == ctx.workspace_id,
+            InvoiceORM.invoice_id == invoice_id,
+        )
+    )
     if row is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -602,6 +671,7 @@ async def confirm_document_review(
     session.add(
         AuditLogORM(
             audit_id=f"AUD-{uuid.uuid4().hex[:10].upper()}",
+            workspace_id=ctx.workspace_id,
             actor=body.reviewed_by,
             action="human_review_confirmed",
             target_type="invoice",
@@ -617,5 +687,4 @@ async def confirm_document_review(
         )
     )
     await session.commit()
-    await session.refresh(row)
     return Invoice.model_validate(row, from_attributes=True).model_dump(mode="json")

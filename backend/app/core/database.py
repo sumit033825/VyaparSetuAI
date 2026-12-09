@@ -1,3 +1,4 @@
+import asyncio
 import re
 import ssl
 from dataclasses import dataclass
@@ -55,7 +56,8 @@ def build_asyncpg_url(raw_url: str) -> str:
 def _build_connect_args(settings: Settings) -> dict:
     connect_args: dict = {
         "timeout": settings.DB_CONNECT_TIMEOUT_SECONDS,
-        "command_timeout": 15,
+        "command_timeout": 20,
+        "statement_cache_size": 0,
     }
     if settings.DB_SSL_REQUIRED:
         # Strict TLS verification using configured Root CA or system CA certificates (never CERT_NONE).
@@ -87,6 +89,24 @@ async def connect_to_db(settings: Settings) -> None:
 
     engine: Optional[AsyncEngine] = None
     try:
+        from app.core.db_safety import extract_db_target_summary
+
+        target = extract_db_target_summary(settings.DATABASE_URL)
+        if settings.APP_ENV.strip().lower() == "staging":
+            if target.username.startswith("postgres"):
+                raise ValueError(
+                    "SAFETY BLOCK: Staging runtime DATABASE_URL must use 'vyaparsetu_runtime', not 'postgres'."
+                )
+            if (
+                settings.STAGING_EXPECTED_PROJECT_REF
+                and target.project_ref
+                and target.project_ref.lower() != settings.STAGING_EXPECTED_PROJECT_REF.strip().lower()
+            ):
+                raise ValueError(
+                    f"SAFETY BLOCK: Runtime project_ref '{target.project_ref}' "
+                    f"!= STAGING_EXPECTED_PROJECT_REF '{settings.STAGING_EXPECTED_PROJECT_REF}'."
+                )
+
         async_url = build_asyncpg_url(settings.DATABASE_URL)
         engine = create_async_engine(
             async_url,
@@ -94,6 +114,7 @@ async def connect_to_db(settings: Settings) -> None:
             pool_recycle=300,
             pool_size=settings.DB_POOL_SIZE,
             max_overflow=settings.DB_MAX_OVERFLOW,
+            pool_timeout=15,
             connect_args=_build_connect_args(settings),
         )
         async with engine.connect() as conn:
@@ -126,26 +147,34 @@ async def close_db_connection() -> None:
 
 
 async def ping_db() -> tuple[bool, Optional[str]]:
-    """Run a live SELECT 1 against PostgreSQL and update connection state."""
+    """Run a live SELECT 1 against PostgreSQL with 1 transient retry and update connection state."""
     if db_state.engine is None:
         db_state.connected = False
         return False, db_state.last_error or "database_disconnected"
 
-    try:
-        async with db_state.engine.connect() as conn:
-            await conn.execute(text("SELECT 1"))
-        db_state.connected = True
-        db_state.last_error = None
-        return True, None
-    except (SQLAlchemyError, OSError) as exc:
-        err = redact_db_url(str(exc))
-        db_state.connected = False
-        db_state.last_error = err
-        return False, err
+    last_exc: Optional[Exception] = None
+    for attempt in range(2):
+        try:
+            async with db_state.engine.connect() as conn:
+                await conn.execute(text("SELECT 1"))
+            db_state.connected = True
+            db_state.last_error = None
+            return True, None
+        except (SQLAlchemyError, OSError) as exc:
+            last_exc = exc
+            if attempt == 0:
+                await asyncio.sleep(0.15)
+
+    err = redact_db_url(str(last_exc))
+    db_state.connected = False
+    db_state.last_error = err
+    return False, err
 
 
 async def get_db_session() -> AsyncGenerator[AsyncSession, None]:
-    """FastAPI dependency yielding an AsyncSession or raising 503 if disconnected."""
+    """FastAPI dependency yielding an AsyncSession, attempting recovery before raising 503."""
+    if not db_state.connected and db_state.engine is not None and db_state.session_factory is not None:
+        await ping_db()
     if not db_state.connected or db_state.session_factory is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -157,3 +186,44 @@ async def get_db_session() -> AsyncGenerator[AsyncSession, None]:
         )
     async with db_state.session_factory() as session:
         yield session
+
+
+async def apply_rls_user_context(
+    session: AsyncSession,
+    user_id: str,
+    settings: Settings,
+    user_email: Optional[str] = None,
+) -> None:
+    """Bind transaction-local NOBYPASSRLS role and verified user_id/email for PostgreSQL RLS."""
+    if not isinstance(session, AsyncSession):
+        return
+    role = (settings.DB_APP_ROLE or "").strip()
+    if role:
+        if not re.match(r"^[a-z_][a-z0-9_]{0,62}$", role):
+            raise ValueError("Invalid DB_APP_ROLE identifier.")
+        await session.execute(text(f"SET LOCAL ROLE {role}"))
+    await session.execute(
+        text("SELECT set_config('app.current_user_id', :uid, true)"),
+        {"uid": str(user_id)},
+    )
+    if user_email is not None:
+        await session.execute(
+            text("SELECT set_config('app.current_user_email', :uemail, true)"),
+            {"uemail": user_email.strip().lower()},
+        )
+
+
+async def apply_rls_workspace_context(
+    session: AsyncSession,
+    user_id: str,
+    workspace_id: str,
+    settings: Settings,
+) -> None:
+    """Bind transaction-local NOBYPASSRLS role, user_id, and workspace_id for PostgreSQL RLS."""
+    if not isinstance(session, AsyncSession):
+        return
+    await apply_rls_user_context(session, user_id, settings)
+    await session.execute(
+        text("SELECT set_config('app.current_workspace_id', :wid, true)"),
+        {"wid": str(workspace_id)},
+    )

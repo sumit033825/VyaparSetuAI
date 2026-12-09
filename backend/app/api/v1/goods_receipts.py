@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import WorkspaceContext, get_current_workspace
 from app.core.database import get_db_session
 from app.db.models import (
     AuditLogORM,
@@ -60,6 +61,7 @@ def _serialize_grn(grn: GoodsReceiptORM, items: List[GoodsReceiptItemORM]) -> di
 @router.post("/goods-receipts", status_code=status.HTTP_201_CREATED)
 async def create_goods_receipt(
     payload: GRNCreateRequest,
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     """
@@ -69,10 +71,11 @@ async def create_goods_receipt(
     po = await session.scalar(
         select(PurchaseOrderORM)
         .where(
+            PurchaseOrderORM.workspace_id == ctx.workspace_id,
             or_(
                 PurchaseOrderORM.po_id == payload.po_id,
                 PurchaseOrderORM.po_number == payload.po_id,
-            )
+            ),
         )
         .with_for_update()
     )
@@ -105,7 +108,10 @@ async def create_goods_receipt(
         (
             await session.scalars(
                 select(PurchaseOrderItemORM)
-                .where(PurchaseOrderItemORM.po_id == po_key)
+                .where(
+                    PurchaseOrderItemORM.workspace_id == ctx.workspace_id,
+                    PurchaseOrderItemORM.po_id == po_key,
+                )
                 .with_for_update()
             )
         ).all()
@@ -124,7 +130,10 @@ async def create_goods_receipt(
         else f"GRN-{datetime.now(timezone.utc).year}-{uuid.uuid4().hex[:6].upper()}"
     )
     existing_grn = await session.scalar(
-        select(GoodsReceiptORM.grn_id).where(GoodsReceiptORM.grn_number == grn_number)
+        select(GoodsReceiptORM.grn_id).where(
+            GoodsReceiptORM.workspace_id == ctx.workspace_id,
+            GoodsReceiptORM.grn_number == grn_number,
+        )
     )
     if existing_grn:
         raise HTTPException(
@@ -179,6 +188,7 @@ async def create_goods_receipt(
         created_items.append(
             GoodsReceiptItemORM(
                 grn_id=grn_id,
+                workspace_id=ctx.workspace_id,
                 po_item_id=po_item.id,
                 description=po_item.description,
                 ordered_quantity=ordered_qty,
@@ -199,6 +209,7 @@ async def create_goods_receipt(
 
     grn_orm = GoodsReceiptORM(
         grn_id=grn_id,
+        workspace_id=ctx.workspace_id,
         grn_number=grn_number,
         po_id=po_key,
         vendor_id=po.vendor_id,
@@ -244,6 +255,7 @@ async def create_goods_receipt(
     session.add(
         AuditLogORM(
             audit_id=f"AUD-{uuid.uuid4().hex[:10].upper()}",
+            workspace_id=ctx.workspace_id,
             actor=payload.received_by.strip(),
             action="grn_created",
             target_type="goods_receipt",
@@ -263,7 +275,6 @@ async def create_goods_receipt(
     )
 
     await session.commit()
-    await session.refresh(grn_orm)
     return _serialize_grn(grn_orm, created_items)
 
 
@@ -272,9 +283,14 @@ async def list_goods_receipts(
     po_id: Optional[str] = Query(default=None),
     vendor_id: Optional[str] = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
-    stmt = select(GoodsReceiptORM).order_by(GoodsReceiptORM.created_at.desc())
+    stmt = (
+        select(GoodsReceiptORM)
+        .where(GoodsReceiptORM.workspace_id == ctx.workspace_id)
+        .order_by(GoodsReceiptORM.created_at.desc())
+    )
     if po_id:
         stmt = stmt.where(GoodsReceiptORM.po_id == po_id)
     if vendor_id:
@@ -286,7 +302,10 @@ async def list_goods_receipts(
         items = list(
             (
                 await session.scalars(
-                    select(GoodsReceiptItemORM).where(GoodsReceiptItemORM.grn_id == grn.grn_id)
+                    select(GoodsReceiptItemORM).where(
+                        GoodsReceiptItemORM.workspace_id == ctx.workspace_id,
+                        GoodsReceiptItemORM.grn_id == grn.grn_id,
+                    )
                 )
             ).all()
         )
@@ -297,11 +316,13 @@ async def list_goods_receipts(
 @router.get("/goods-receipts/{grn_id}")
 async def get_goods_receipt_detail(
     grn_id: str,
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     grn = await session.scalar(
         select(GoodsReceiptORM).where(
-            or_(GoodsReceiptORM.grn_id == grn_id, GoodsReceiptORM.grn_number == grn_id)
+            GoodsReceiptORM.workspace_id == ctx.workspace_id,
+            or_(GoodsReceiptORM.grn_id == grn_id, GoodsReceiptORM.grn_number == grn_id),
         )
     )
     if grn is None:
@@ -312,7 +333,10 @@ async def get_goods_receipt_detail(
     items = list(
         (
             await session.scalars(
-                select(GoodsReceiptItemORM).where(GoodsReceiptItemORM.grn_id == grn.grn_id)
+                select(GoodsReceiptItemORM).where(
+                    GoodsReceiptItemORM.workspace_id == ctx.workspace_id,
+                    GoodsReceiptItemORM.grn_id == grn.grn_id,
+                )
             )
         ).all()
     )
@@ -322,11 +346,13 @@ async def get_goods_receipt_detail(
 @router.get("/purchase-orders/{po_id}/goods-receipts")
 async def list_po_goods_receipts(
     po_id: str,
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     po = await session.scalar(
         select(PurchaseOrderORM).where(
-            or_(PurchaseOrderORM.po_id == po_id, PurchaseOrderORM.po_number == po_id)
+            PurchaseOrderORM.workspace_id == ctx.workspace_id,
+            or_(PurchaseOrderORM.po_id == po_id, PurchaseOrderORM.po_number == po_id),
         )
     )
     if po is None:
@@ -338,7 +364,10 @@ async def list_po_goods_receipts(
     rows = (
         await session.scalars(
             select(GoodsReceiptORM)
-            .where(GoodsReceiptORM.po_id == po_key)
+            .where(
+                GoodsReceiptORM.workspace_id == ctx.workspace_id,
+                GoodsReceiptORM.po_id == po_key,
+            )
             .order_by(GoodsReceiptORM.created_at.desc())
         )
     ).all()
@@ -348,7 +377,10 @@ async def list_po_goods_receipts(
         items = list(
             (
                 await session.scalars(
-                    select(GoodsReceiptItemORM).where(GoodsReceiptItemORM.grn_id == grn.grn_id)
+                    select(GoodsReceiptItemORM).where(
+                        GoodsReceiptItemORM.workspace_id == ctx.workspace_id,
+                        GoodsReceiptItemORM.grn_id == grn.grn_id,
+                    )
                 )
             ).all()
         )

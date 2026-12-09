@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from app.core.config import get_settings
 from app.core.database import _build_connect_args, build_asyncpg_url
+from app.core.db_safety import verify_migration_target_safety
 from app.db.base import Base
 import app.db.models  # noqa: F401  # Register all ORM models on Base.metadata
 
@@ -19,15 +20,29 @@ if config.config_file_name is not None:
 target_metadata = Base.metadata
 
 
-def _get_database_url() -> str:
+def _get_database_url(offline: bool = False) -> str:
     settings = get_settings()
-    if not settings.DATABASE_URL or "<project_ref>" in settings.DATABASE_URL:
-        raise RuntimeError("DATABASE_URL is not configured in root .env")
-    return build_asyncpg_url(settings.DATABASE_URL)
+    raw_url = (settings.MIGRATION_DATABASE_URL or "").strip()
+    if offline:
+        return build_asyncpg_url(raw_url) if raw_url else "postgresql+asyncpg://localhost/postgres"
+    if not raw_url:
+        raise RuntimeError(
+            "SAFETY BLOCK: MIGRATION_DATABASE_URL is required for Alembic migrations "
+            "(will not silently fall back to DATABASE_URL)."
+        )
+    summary = verify_migration_target_safety(
+        migration_url=raw_url,
+        runtime_url=settings.DATABASE_URL,
+        app_env=settings.APP_ENV,
+        expected_project_ref=settings.STAGING_EXPECTED_PROJECT_REF,
+        blocked_project_refs=settings.BLOCKED_DB_PROJECT_REFS,
+    )
+    print(f"[alembic] Verified migration target: {summary.format_safe()} (APP_ENV={settings.APP_ENV})")
+    return build_asyncpg_url(raw_url)
 
 
 def run_migrations_offline() -> None:
-    url = _get_database_url()
+    url = _get_database_url(offline=True)
     context.configure(
         url=url,
         target_metadata=target_metadata,
@@ -47,7 +62,7 @@ def do_run_migrations(connection: Connection) -> None:
 async def run_async_migrations() -> None:
     settings = get_settings()
     configuration = config.get_section(config.config_ini_section, {})
-    configuration["sqlalchemy.url"] = _get_database_url()
+    configuration["sqlalchemy.url"] = _get_database_url(offline=False)
 
     connectable = async_engine_from_config(
         configuration,

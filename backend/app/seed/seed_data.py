@@ -1,11 +1,12 @@
 from datetime import date
 from decimal import Decimal
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
+import uuid
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import InvoiceORM, PurchaseOrderORM, VendorORM
+from app.db.models import InvoiceORM, PurchaseOrderItemORM, PurchaseOrderORM, VendorORM
 from app.models.common import InvoiceStatus
 from app.models.invoice import Invoice, InvoiceLineItem
 from app.models.purchase_order import POLineItem, PurchaseOrder
@@ -213,16 +214,23 @@ def build_demo_invoices() -> List[Dict[str, Any]]:
     return [inv.model_dump(mode="json") for inv in invoices]
 
 
-async def seed_demo_data_if_empty(session: AsyncSession) -> Dict[str, int]:
-    """Insert synthetic demo records only when tables are empty."""
+async def seed_demo_data_if_empty(
+    session: AsyncSession,
+    workspace_id: Optional[uuid.UUID] = None,
+) -> Dict[str, int]:
+    """Insert synthetic demo records only when workspace tables are empty."""
     inserted = {"vendors": 0, "purchase_orders": 0, "invoices": 0}
 
-    vendor_count = await session.scalar(select(func.count()).select_from(VendorORM))
+    vendor_stmt = select(func.count()).select_from(VendorORM)
+    if workspace_id is not None:
+        vendor_stmt = vendor_stmt.where(VendorORM.workspace_id == workspace_id)
+    vendor_count = await session.scalar(vendor_stmt)
     if (vendor_count or 0) == 0:
         for row in build_demo_vendors():
             session.add(
                 VendorORM(
                     vendor_id=row["vendor_id"],
+                    workspace_id=workspace_id,
                     name=row["name"],
                     gstin=row["gstin"],
                     state_code=row["state_code"],
@@ -237,12 +245,16 @@ async def seed_demo_data_if_empty(session: AsyncSession) -> Dict[str, int]:
             inserted["vendors"] += 1
         await session.flush()
 
-    po_count = await session.scalar(select(func.count()).select_from(PurchaseOrderORM))
+    po_stmt = select(func.count()).select_from(PurchaseOrderORM)
+    if workspace_id is not None:
+        po_stmt = po_stmt.where(PurchaseOrderORM.workspace_id == workspace_id)
+    po_count = await session.scalar(po_stmt)
     if (po_count or 0) == 0:
         for row in build_demo_purchase_orders():
             session.add(
                 PurchaseOrderORM(
                     po_id=row["po_number"],
+                    workspace_id=workspace_id,
                     po_number=row["po_number"],
                     vendor_id=row["vendor_id"],
                     vendor_name=row["vendor_name"],
@@ -261,15 +273,44 @@ async def seed_demo_data_if_empty(session: AsyncSession) -> Dict[str, int]:
                     data_origin="synthetic_demo",
                 )
             )
+            for li in row["line_items"]:
+                qty = Decimal(str(li.get("quantity", 1)))
+                price = Decimal(str(li.get("unit_price", 0)))
+                rate = Decimal(str(li.get("gst_rate", 18)))
+                tax = (qty * price * rate / Decimal("100")).quantize(Decimal("0.01"))
+                session.add(
+                    PurchaseOrderItemORM(
+                        po_id=row["po_number"],
+                        workspace_id=workspace_id,
+                        sku=li.get("sku"),
+                        description=li.get("description", "Item"),
+                        hsn_sac=li.get("hsn_sac"),
+                        quantity=qty,
+                        unit=li.get("unit", "PCS"),
+                        unit_price=price,
+                        discount=Decimal(str(li.get("discount", 0))),
+                        gst_rate=rate,
+                        tax_amount=tax,
+                        line_total=(qty * price + tax).quantize(Decimal("0.01")),
+                        received_quantity=Decimal("0"),
+                        invoiced_quantity=Decimal("0"),
+                        is_demo_data=True,
+                        data_origin="synthetic_demo",
+                    )
+                )
             inserted["purchase_orders"] += 1
         await session.flush()
 
-    inv_count = await session.scalar(select(func.count()).select_from(InvoiceORM))
+    inv_stmt = select(func.count()).select_from(InvoiceORM)
+    if workspace_id is not None:
+        inv_stmt = inv_stmt.where(InvoiceORM.workspace_id == workspace_id)
+    inv_count = await session.scalar(inv_stmt)
     if (inv_count or 0) == 0:
         for row in build_demo_invoices():
             session.add(
                 InvoiceORM(
                     invoice_id=row["invoice_id"],
+                    workspace_id=workspace_id,
                     invoice_number=row["invoice_number"],
                     vendor_id=row["vendor_id"],
                     vendor_name=row["vendor_name"],

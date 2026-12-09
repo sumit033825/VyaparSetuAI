@@ -86,6 +86,7 @@ async def run_investigation(
     reconciliation_id: Optional[str] = None,
     force_refresh: bool = False,
     actor: str = "system_orchestrator",
+    workspace_id: Optional[uuid.UUID] = None,
 ) -> Dict[str, Any]:
     """Coordinate all 5 investigation agents with deduplication, privacy masking, and audit logging."""
     trace: List[AgentTraceStep] = []
@@ -96,6 +97,7 @@ async def run_investigation(
         settings=settings,
         invoice_id=invoice_id,
         reconciliation_id=reconciliation_id,
+        workspace_id=workspace_id,
     )
     trace.append(
         AgentTraceStep(
@@ -111,7 +113,7 @@ async def run_investigation(
     input_hash = _compute_input_hash(bundle, planned_mode)
 
     if not force_refresh:
-        existing = await session.scalar(
+        existing_stmt = (
             select(InvestigationReportORM)
             .where(
                 InvestigationReportORM.invoice_id == bundle.invoice_id,
@@ -119,12 +121,18 @@ async def run_investigation(
             )
             .order_by(InvestigationReportORM.created_at.desc())
         )
+        if workspace_id is not None:
+            existing_stmt = existing_stmt.where(InvestigationReportORM.workspace_id == workspace_id)
+        existing = await session.scalar(existing_stmt)
         if existing is not None:
-            existing_approval = await session.scalar(
+            app_stmt = (
                 select(ApprovalRequestORM)
                 .where(ApprovalRequestORM.investigation_id == existing.investigation_id)
                 .order_by(ApprovalRequestORM.created_at.desc())
             )
+            if workspace_id is not None:
+                app_stmt = app_stmt.where(ApprovalRequestORM.workspace_id == workspace_id)
+            existing_approval = await session.scalar(app_stmt)
             return serialize_investigation(
                 existing,
                 bundle_meta={
@@ -181,6 +189,7 @@ async def run_investigation(
 
     report = InvestigationReportORM(
         investigation_id=inv_rep_id,
+        workspace_id=workspace_id,
         invoice_id=bundle.invoice_id,
         reconciliation_id=bundle.reconciliation_id,
         status=report_status,
@@ -211,6 +220,7 @@ async def run_investigation(
 
     approval = ApprovalRequestORM(
         approval_id=f"APR-{uuid.uuid4().hex[:10].upper()}",
+        workspace_id=workspace_id,
         invoice_id=bundle.invoice_id,
         investigation_id=inv_rep_id,
         action_type=primary_action,
@@ -228,6 +238,7 @@ async def run_investigation(
     session.add(
         AuditLogORM(
             audit_id=f"AUD-{uuid.uuid4().hex[:10].upper()}",
+            workspace_id=workspace_id,
             actor=actor,
             action="investigation_completed",
             target_type="investigation",
@@ -249,8 +260,6 @@ async def run_investigation(
     )
 
     await session.commit()
-    await session.refresh(report)
-    await session.refresh(approval)
 
     return serialize_investigation(
         report,

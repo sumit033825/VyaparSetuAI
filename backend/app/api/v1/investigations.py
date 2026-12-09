@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.api.deps import WorkspaceContext, get_current_workspace, require_workspace_role
 from app.core.config import get_settings
 from app.core.database import get_db_session
 from app.db.models import ApprovalRequestORM, AuditLogORM, InvestigationReportORM, ReconciliationORM
@@ -43,7 +44,9 @@ class ApprovalDecisionRequest(BaseModel):
 
 
 @router.get("/status")
-async def get_investigation_engine_status():
+async def get_investigation_engine_status(
+    _ctx: WorkspaceContext = Depends(get_current_workspace),
+):
     settings = get_settings()
     llm_status = get_llm_status(settings)
     sie_status = await check_sie_status(settings)
@@ -62,6 +65,7 @@ async def get_investigation_engine_status():
 @router.post("/run")
 async def trigger_investigation(
     payload: RunInvestigationRequest,
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     settings = get_settings()
@@ -72,7 +76,8 @@ async def trigger_investigation(
             invoice_id=payload.invoice_id.strip() if payload.invoice_id else None,
             reconciliation_id=payload.reconciliation_id.strip() if payload.reconciliation_id else None,
             force_refresh=payload.force_refresh,
-            actor="api_user",
+            actor=ctx.user.email,
+            workspace_id=ctx.workspace_id,
         )
         return result
     except ValueError as exc:
@@ -85,11 +90,13 @@ async def list_investigations(
     status_filter: Optional[str] = Query(default=None, alias="status"),
     confidence_level: Optional[str] = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     stmt = (
         select(InvestigationReportORM)
         .options(selectinload(InvestigationReportORM.invoice))
+        .where(InvestigationReportORM.workspace_id == ctx.workspace_id)
         .order_by(InvestigationReportORM.created_at.desc())
         .limit(limit)
     )
@@ -107,7 +114,10 @@ async def list_investigations(
     inv_ids = [r.investigation_id for r in reports]
     approvals = (
         await session.scalars(
-            select(ApprovalRequestORM).where(ApprovalRequestORM.investigation_id.in_(inv_ids))
+            select(ApprovalRequestORM).where(
+                ApprovalRequestORM.workspace_id == ctx.workspace_id,
+                ApprovalRequestORM.investigation_id.in_(inv_ids),
+            )
         )
     ).all()
     approval_map = {a.investigation_id: a for a in approvals}
@@ -117,7 +127,10 @@ async def list_investigations(
     if rec_ids:
         recs = (
             await session.scalars(
-                select(ReconciliationORM).where(ReconciliationORM.reconciliation_id.in_(rec_ids))
+                select(ReconciliationORM).where(
+                    ReconciliationORM.workspace_id == ctx.workspace_id,
+                    ReconciliationORM.reconciliation_id.in_(rec_ids),
+                )
             )
         ).all()
         rec_map = {rc.reconciliation_id: rc for rc in recs}
@@ -142,12 +155,16 @@ async def list_investigations(
 @router.get("/{investigation_id}")
 async def get_investigation_detail(
     investigation_id: str,
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     rep = await session.scalar(
         select(InvestigationReportORM)
         .options(selectinload(InvestigationReportORM.invoice))
-        .where(InvestigationReportORM.investigation_id == investigation_id)
+        .where(
+            InvestigationReportORM.workspace_id == ctx.workspace_id,
+            InvestigationReportORM.investigation_id == investigation_id,
+        )
     )
     if rep is None:
         raise HTTPException(
@@ -156,13 +173,19 @@ async def get_investigation_detail(
         )
     approval = await session.scalar(
         select(ApprovalRequestORM)
-        .where(ApprovalRequestORM.investigation_id == rep.investigation_id)
+        .where(
+            ApprovalRequestORM.workspace_id == ctx.workspace_id,
+            ApprovalRequestORM.investigation_id == rep.investigation_id,
+        )
         .order_by(ApprovalRequestORM.created_at.desc())
     )
     rec = None
     if rep.reconciliation_id:
         rec = await session.scalar(
-            select(ReconciliationORM).where(ReconciliationORM.reconciliation_id == rep.reconciliation_id)
+            select(ReconciliationORM).where(
+                ReconciliationORM.workspace_id == ctx.workspace_id,
+                ReconciliationORM.reconciliation_id == rep.reconciliation_id,
+            )
         )
     return serialize_investigation(
         rep,
@@ -180,11 +203,13 @@ async def list_approvals(
     status_filter: Optional[str] = Query(default=None, alias="status"),
     invoice_id: Optional[str] = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
+    ctx: WorkspaceContext = Depends(get_current_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     stmt = (
         select(ApprovalRequestORM)
         .options(selectinload(ApprovalRequestORM.invoice))
+        .where(ApprovalRequestORM.workspace_id == ctx.workspace_id)
         .order_by(ApprovalRequestORM.created_at.desc())
         .limit(limit)
     )
@@ -220,11 +245,15 @@ async def list_approvals(
 async def submit_approval_decision(
     approval_id: str,
     payload: ApprovalDecisionRequest,
+    _ctx: WorkspaceContext = Depends(require_workspace_role("owner", "admin")),
     session: AsyncSession = Depends(get_db_session),
 ):
     """Record a human approval or rejection decision without auto-sending emails or modifying invoices/POs."""
     row = await session.scalar(
-        select(ApprovalRequestORM).where(ApprovalRequestORM.approval_id == approval_id)
+        select(ApprovalRequestORM).where(
+            ApprovalRequestORM.workspace_id == _ctx.workspace_id,
+            ApprovalRequestORM.approval_id == approval_id,
+        )
     )
     if row is None:
         raise HTTPException(
@@ -246,6 +275,7 @@ async def submit_approval_decision(
     session.add(
         AuditLogORM(
             audit_id=f"AUD-{uuid.uuid4().hex[:10].upper()}",
+            workspace_id=_ctx.workspace_id,
             actor=row.reviewed_by,
             action=f"approval_{payload.decision}",
             target_type="approval_request",
@@ -265,7 +295,6 @@ async def submit_approval_decision(
         )
     )
     await session.commit()
-    await session.refresh(row)
 
     return {
         "approval_id": row.approval_id,

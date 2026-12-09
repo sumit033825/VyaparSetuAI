@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import {
   ResponsiveContainer,
   BarChart,
@@ -8,31 +9,46 @@ import {
   Tooltip,
   CartesianGrid,
 } from 'recharts'
-import { AlertTriangle, CheckCircle2, FileSpreadsheet, IndianRupee, RefreshCw } from 'lucide-react'
+import {
+  AlertTriangle,
+  ArrowRight,
+  CheckCircle2,
+  FileSpreadsheet,
+  FileText,
+  GitCompareArrows,
+  IndianRupee,
+  ListChecks,
+  RefreshCw,
+} from 'lucide-react'
 import { fetchDashboardSummary, seedDemoData } from '../api/client'
-
-function KpiCard({ title, value, subtitle, icon: Icon, accent }) {
-  return (
-    <div className="rounded-2xl bg-surface-900/80 border border-slate-800/90 p-5 shadow-lg shadow-black/20">
-      <div className="flex items-center justify-between">
-        <span className="text-xs font-medium uppercase tracking-wider text-slate-400">{title}</span>
-        <div className={`p-2 rounded-xl ${accent}`}>
-          <Icon className="w-4 h-4" />
-        </div>
-      </div>
-      <div className="mt-3 text-2xl font-semibold text-white">{value}</div>
-      {subtitle && <p className="mt-1 text-xs text-slate-400">{subtitle}</p>}
-    </div>
-  )
-}
+import { useWorkspace } from '../context/WorkspaceContext'
+import {
+  ChartCard,
+  EmptyState,
+  ErrorState,
+  LoadingSkeleton,
+  NoWorkspaceState,
+  PageHeader,
+  StatCard,
+  StatusBadge,
+  useToast,
+} from '../components/ui'
 
 export default function DashboardPage({ health }) {
+  const { activeWorkspace, activeWorkspaceId, loading: wsLoading } = useWorkspace()
+  const { toast } = useToast()
+
   const [summary, setSummary] = useState(null)
   const [error, setError] = useState(null)
   const [loading, setLoading] = useState(true)
   const [seeding, setSeeding] = useState(false)
 
   const loadSummary = async () => {
+    if (!activeWorkspaceId) {
+      setSummary(null)
+      setLoading(false)
+      return
+    }
     setLoading(true)
     setError(null)
     try {
@@ -41,8 +57,9 @@ export default function DashboardPage({ health }) {
     } catch (err) {
       const msg =
         err?.response?.data?.detail?.message ||
-        'Backend or Supabase PostgreSQL is currently disconnected. Configure .env and start FastAPI.'
-      setError(msg)
+        err?.response?.data?.detail ||
+        'Failed to load workspace dashboard metrics. Verify backend and database connectivity.'
+      setError(typeof msg === 'string' ? msg : JSON.stringify(msg))
     } finally {
       setLoading(false)
     }
@@ -50,16 +67,29 @@ export default function DashboardPage({ health }) {
 
   useEffect(() => {
     loadSummary()
-  }, [])
+  }, [activeWorkspaceId])
 
   const handleSeed = async () => {
+    if (!activeWorkspaceId) return
     setSeeding(true)
     try {
       await seedDemoData()
+      toast.success('Synthetic demo dataset seeded into active workspace.')
       await loadSummary()
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || 'Failed to seed demo dataset.')
     } finally {
       setSeeding(false)
     }
+  }
+
+  if (!wsLoading && !activeWorkspaceId) {
+    return (
+      <NoWorkspaceState
+        title="No Workspace Selected"
+        description="Create or select a workspace to view live invoice intelligence, reconciliation metrics, and pending human-in-the-loop actions."
+      />
+    )
   }
 
   const kpis = summary?.kpis || {
@@ -73,99 +103,164 @@ export default function DashboardPage({ health }) {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-semibold text-white">Invoice Intelligence Overview</h2>
-          <p className="text-sm text-slate-400">
-            Phase 1 Foundation — Live Supabase PostgreSQL metrics and reconciliation workspace
-          </p>
-        </div>
-        <div className="flex items-center gap-3">
-          {summary?.contains_demo_data && (
-            <span className="px-3 py-1 rounded-full text-xs font-medium bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
-              Synthetic Demo Data Active
-            </span>
-          )}
-          <button
-            onClick={handleSeed}
-            disabled={seeding || health?.database !== 'connected'}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-medium bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white transition"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${seeding ? 'animate-spin' : ''}`} />
-            Seed Demo Data
-          </button>
-        </div>
-      </div>
-
-      {error && (
-        <div className="rounded-2xl bg-amber-500/10 border border-amber-500/30 p-4 text-sm text-amber-200 flex items-start gap-3">
-          <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
-          <div>
-            <p className="font-medium">Database Disconnected</p>
-            <p className="text-xs text-amber-300/80 mt-0.5">{error}</p>
+      <PageHeader
+        title="Invoice Intelligence Overview"
+        description={
+          activeWorkspace
+            ? `Workspace: ${activeWorkspace.name} (${activeWorkspace.code}) — Live PostgreSQL metrics`
+            : 'Live Supabase PostgreSQL metrics and reconciliation workspace'
+        }
+        badge={summary?.contains_demo_data ? 'Synthetic Demo Data Active' : undefined}
+        actions={
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={loadSummary}
+              disabled={loading}
+              className="vs-btn-secondary"
+            >
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+              Refresh
+            </button>
+            <button
+              type="button"
+              onClick={handleSeed}
+              disabled={seeding || health?.database !== 'connected'}
+              className="vs-btn-primary"
+            >
+              <RefreshCw className={`w-4 h-4 ${seeding ? 'animate-spin' : ''}`} />
+              Seed Demo Data
+            </button>
           </div>
+        }
+      />
+
+      {error && <ErrorState message={error} onRetry={loadSummary} />}
+
+      {loading ? (
+        <LoadingSkeleton variant="cards" count={4} />
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+          <StatCard
+            title="Total Invoices"
+            value={kpis.total_invoices}
+            subtitle={`${kpis.total_purchase_orders} Purchase Orders`}
+            icon={FileSpreadsheet}
+            accent="indigo"
+          />
+          <StatCard
+            title="Total Value (INR)"
+            value={`₹${Number(kpis.total_invoice_value_inr || 0).toLocaleString('en-IN')}`}
+            subtitle="Across tracked workspace invoices"
+            icon={IndianRupee}
+            accent="emerald"
+          />
+          <StatCard
+            title="Flagged / Pending"
+            value={kpis.flagged_or_pending_count}
+            subtitle={`${kpis.pending_approvals} pending HITL approvals`}
+            icon={AlertTriangle}
+            accent="amber"
+          />
+          <StatCard
+            title="Active Vendors"
+            value={kpis.total_vendors}
+            subtitle="Workspace vendor master"
+            icon={CheckCircle2}
+            accent="sky"
+          />
         </div>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <KpiCard
-          title="Total Invoices"
-          value={loading ? '...' : kpis.total_invoices}
-          subtitle={`${kpis.total_purchase_orders} Purchase Orders`}
-          icon={FileSpreadsheet}
-          accent="bg-indigo-500/15 text-indigo-400"
-        />
-        <KpiCard
-          title="Total Value (INR)"
-          value={loading ? '...' : `₹${Number(kpis.total_invoice_value_inr).toLocaleString('en-IN')}`}
-          subtitle="Across tracked invoices"
-          icon={IndianRupee}
-          accent="bg-emerald-500/15 text-emerald-400"
-        />
-        <KpiCard
-          title="Flagged / Pending"
-          value={loading ? '...' : kpis.flagged_or_pending_count}
-          subtitle="Requires review"
-          icon={AlertTriangle}
-          accent="bg-amber-500/15 text-amber-400"
-        />
-        <KpiCard
-          title="Active Vendors"
-          value={loading ? '...' : kpis.total_vendors}
-          subtitle="Live GSTN lookup: Unavailable"
-          icon={CheckCircle2}
-          accent="bg-sky-500/15 text-sky-400"
-        />
-      </div>
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <ChartCard
+          title="Invoice Status Breakdown"
+          subtitle="Aggregated directly from workspace-scoped PostgreSQL records"
+          className="lg:col-span-2"
+        >
+          <div className="h-72 w-full">
+            {loading ? (
+              <LoadingSkeleton variant="chart" />
+            ) : summary?.status_breakdown?.length ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={summary.status_breakdown}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                  <XAxis dataKey="status" stroke="#94a3b8" fontSize={12} />
+                  <YAxis stroke="#94a3b8" fontSize={12} />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: '#0d1424',
+                      borderColor: '#334155',
+                      borderRadius: '0.75rem',
+                      color: '#f8fafc',
+                    }}
+                  />
+                  <Bar dataKey="count" fill="#6366f1" radius={[6, 6, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            ) : (
+              <EmptyState
+                icon={FileSpreadsheet}
+                title="No invoice records yet"
+                description="Upload an invoice or seed demo data to populate status analytics."
+              />
+            )}
+          </div>
+        </ChartCard>
 
-      <div className="rounded-2xl bg-surface-900/80 border border-slate-800/90 p-6">
-        <h3 className="text-base font-medium text-white mb-1">Invoice Status Breakdown</h3>
-        <p className="text-xs text-slate-400 mb-6">
-          Aggregated directly from Supabase PostgreSQL (`invoices` table)
-        </p>
-        <div className="h-72 w-full">
-          {summary?.status_breakdown?.length ? (
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={summary.status_breakdown}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                <XAxis dataKey="status" stroke="#94a3b8" fontSize={12} />
-                <YAxis stroke="#94a3b8" fontSize={12} />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#0f172a',
-                    borderColor: '#334155',
-                    borderRadius: '0.75rem',
-                    color: '#f8fafc',
-                  }}
-                />
-                <Bar dataKey="count" fill="#6366f1" radius={[6, 6, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          ) : (
-            <div className="h-full flex items-center justify-center text-sm text-slate-500">
-              {loading ? 'Loading chart...' : 'No invoice records found yet.'}
+        <div className="vs-card p-6 flex flex-col justify-between space-y-5">
+          <div>
+            <h3 className="text-base font-semibold text-white">Quick Workflows</h3>
+            <p className="text-xs text-slate-400 mt-1">
+              Jump directly to operational queues for {activeWorkspace?.name || 'your workspace'}.
+            </p>
+            <div className="mt-4 space-y-2.5">
+              <Link
+                to="/invoices"
+                className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/60 px-3.5 py-2.5 text-sm text-slate-200 hover:border-indigo-500/40 hover:bg-slate-800/70 transition"
+              >
+                <span className="inline-flex items-center gap-2.5">
+                  <FileText className="w-4 h-4 text-indigo-400" />
+                  Upload &amp; Validate Invoices
+                </span>
+                <ArrowRight className="w-4 h-4 text-slate-500" />
+              </Link>
+              <Link
+                to="/reconciliation"
+                className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/60 px-3.5 py-2.5 text-sm text-slate-200 hover:border-indigo-500/40 hover:bg-slate-800/70 transition"
+              >
+                <span className="inline-flex items-center gap-2.5">
+                  <GitCompareArrows className="w-4 h-4 text-sky-400" />
+                  3-Way PO/GRN Reconciliation
+                </span>
+                <ArrowRight className="w-4 h-4 text-slate-500" />
+              </Link>
+              <Link
+                to="/action-center"
+                className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/60 px-3.5 py-2.5 text-sm text-slate-200 hover:border-indigo-500/40 hover:bg-slate-800/70 transition"
+              >
+                <span className="inline-flex items-center gap-2.5">
+                  <ListChecks className="w-4 h-4 text-amber-400" />
+                  Review Action Center
+                </span>
+                <StatusBadge status={kpis.flagged_or_pending_count > 0 ? 'warning' : 'success'} label={`${kpis.flagged_or_pending_count} open`} />
+              </Link>
+              <Link
+                to="/reports"
+                className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/60 px-3.5 py-2.5 text-sm text-slate-200 hover:border-indigo-500/40 hover:bg-slate-800/70 transition"
+              >
+                <span className="inline-flex items-center gap-2.5">
+                  <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
+                  Export Audit &amp; Finance Reports
+                </span>
+                <ArrowRight className="w-4 h-4 text-slate-500" />
+              </Link>
             </div>
-          )}
+          </div>
+
+          <div className="rounded-xl border border-slate-800 bg-slate-950/60 px-3.5 py-2.5 text-xs text-slate-400">
+            Human-in-the-loop (HITL) safeguards active: no automated payments or vendor emails.
+          </div>
         </div>
       </div>
     </div>
